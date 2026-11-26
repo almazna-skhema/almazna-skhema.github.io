@@ -11,7 +11,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <meta name="theme-color" content="#2f5bea">
-  <link rel="stylesheet" href="css/style.css?v=32">
+  <link rel="stylesheet" href="css/style.css?v=33">
 </head>
 <body>
   <svg class="sprite" aria-hidden="true">
@@ -189,6 +189,7 @@
           <li>Квадратик со значком — поменять значок или цвет клетки.</li>
           <li>Крестик × — убрать цвет из схемы.</li>
           <li>Кисть — нарисовать контур или поправить отдельные стразы.</li>
+          <li>«Добавить цвет» под списком — взять новый номер из таблицы; «Обвести» — перекрасить сразу целую область.</li>
         </ul>
         <button type="button" class="wide" id="stepBrush">✎ Включить кисть</button>
       </section>
@@ -292,10 +293,16 @@
       <div class="seg" role="radiogroup" aria-label="Инструмент">
         <label><input type="radio" name="tool" value="brush" checked><span>Кисть</span></label>
         <label><input type="radio" name="tool" value="fill"><span>Заливка</span></label>
+        <label title="Обведите область мышью — все стразы внутри получат цвет кисти"><input type="radio" name="tool" value="lasso"><span>Обвести</span></label>
         <label><input type="radio" name="tool" value="erase"><span>Ластик</span></label>
         <label><input type="radio" name="tool" value="pipette"><span>Пипетка</span></label>
       </div>
       <button type="button" class="toggle" id="brushEmpty" aria-pressed="false" title="Зоны без страз: там на холсте остаётся напечатанная картинка. Работает с кистью и заливкой">Без страз</button>
+      <select id="fillMode" aria-label="Что заливать" title="Что заливать: только этот номер или и похожие оттенки рядом" hidden>
+        <option value="exact">Только этот цвет</option>
+        <option value="similar">И похожие оттенки</option>
+        <option value="wide">Широко: близкие тона</option>
+      </select>
       <select id="brushSize" aria-label="Размер кисти" title="Размер кисти и ластика">
         <option value="1">1 страза</option>
         <option value="2">2 × 2</option>
@@ -306,7 +313,7 @@
       <button type="button" class="toggle" id="brushHi" aria-pressed="false" title="Показать все стразы цвета кисти яркой контрастной краской (клавиша Q)">Подсветить</button>
       <label class="check"><input type="checkbox" id="brushUnder"><span>Исходник поверх</span></label>
       <button type="button" class="link" id="brushClear" hidden>Стереть всю прорисовку</button>
-      <p class="hint">Цвет кисти — нажмите на цвет в списке или «сменить». Shift + щелчок — прямая линия от прошлой точки. Ластик возвращает стразам цвет, который подобрал сервис. Двигать схему — правой кнопкой мыши или колесом. Клавиша V — сравнить с исходником, Q — подсветить цвет кисти.</p>
+      <p class="hint">Цвет кисти — нажмите на цвет в списке или «сменить» (любой номер из таблицы, даже которого нет в схеме). «Обвести» — обведите область мышью, и все стразы внутри станут цвета кисти. «Заливка» с «похожими оттенками» закрашивает соседние стразы близких тонов. Shift + щелчок — прямая линия от прошлой точки. Ластик возвращает стразам цвет, который подобрал сервис. Двигать схему — правой кнопкой мыши или колесом. Клавиша V — сравнить с исходником, Q — подсветить цвет кисти.</p>
     </div>
     <div class="stage" id="stage">
       <div class="empty" id="empty">
@@ -329,6 +336,7 @@
     <p class="hint">Нажмите на номер, чтобы подсветить цвет: все его стразы станут яркими по всей картинке (снять — ещё раз или клавиша Q). Квадратик со значком — поменять значок или цвет клетки на схеме. Карандаш — заменить номер на другой. Крестик — убрать цвет, замену подберёт сервис.</p>
     <div class="color-head" aria-hidden="true"><span></span><span>Номер</span><span>Штук</span><span>Вес</span></div>
     <ul id="colorList"></ul>
+    <button type="button" class="wide" id="addColor" title="Взять на кисть любой номер из таблицы и закрасить им область">＋ Добавить цвет из таблицы</button>
     <div class="excluded" id="replacedBox" hidden></div>
     <div class="excluded" id="excludedBox" hidden></div>
   </aside>
@@ -375,12 +383,12 @@
 
   <div class="tip" id="tip" role="tooltip" hidden></div>
 
-  <script src="js/i18n.js?v=32"></script>
-  <script src="js/palette-dmc.js?v=32"></script>
-  <script src="js/files.js?v=32"></script>
-  <script src="js/engine.js?v=32"></script>
-  <script src="js/render.js?v=32"></script>
-  <script src="js/app.js?v=32"></script>
-  <script src="js/pwa.js?v=32"></script>
+  <script src="js/i18n.js?v=33"></script>
+  <script src="js/palette-dmc.js?v=33"></script>
+  <script src="js/files.js?v=33"></script>
+  <script src="js/engine.js?v=33"></script>
+  <script src="js/render.js?v=33"></script>
+  <script src="js/app.js?v=33"></script>
+  <script src="js/pwa.js?v=33"></script>
 </body>
 </html>

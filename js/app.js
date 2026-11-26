@@ -4,8 +4,8 @@
 
   const T = A.T; // перевод надписи на выбранный язык
 
-  const ASSET_VERSION = 32; // тот же номер, что в адресах скриптов в index.html
-  const VERSION = T('версия') + ' 32 · 17.11.2026';
+  const ASSET_VERSION = 33; // тот же номер, что в адресах скриптов в index.html
+  const VERSION = T('версия') + ' 33 · 26.11.2026';
   const $ = function (id) { return document.getElementById(id); };
   const defaultPal = A.parsePalette(A.DMC_RAW);
   let pal = defaultPal;      // действующая таблица цветов
@@ -21,7 +21,7 @@
     undo: [], redo: [],                            // отменяемые мазки: Map «клетка → что было»
     symbols: new Map(),                            // номер цвета → значок, выбранный вручную
     print: new Map(),                              // номер цвета → цвет клетки на схеме (#rrggbb)
-    brush: { on: false, code: null, size: 1, tool: 'brush', under: false }
+    brush: { on: false, code: null, size: 1, tool: 'brush', under: false, fillMode: 'exact' }
   };
   const SAVED = ['wCm', 'hCm', 'nColors', 'cleanup', 'smooth', 'urls', 'gram', 'minCount', 'stock', 'lines', 'autoLight', 'withPdf', 'withJpg', 'withLabels', 'reserve', 'symSize', 'insertStyle', 'withDocx'];
   // что входит в проект (настройки одной картинки)
@@ -687,12 +687,13 @@
     applyOverlays();
   }
 
-  let pickFor = null, pickMode = 'replace'; // replace — замена цвета в схеме, brush — выбор цвета кисти
+  let pickFor = null, pickMode = 'replace', pickAdd = false; // replace — замена цвета в схеме, brush — выбор цвета кисти; pickAdd — из кнопки «Добавить цвет»
 
   function closePicker() {
     const d = $('pickDialog');
     if (d.close) d.close(); else d.removeAttribute('open');
     pickFor = null;
+    pickAdd = false;
   }
 
   function fillPicker() {
@@ -733,9 +734,16 @@
       b.appendChild(sw);
       b.appendChild(el('span', '', it.code));
       b.addEventListener('click', function () {
-        const from = pickFor, mode = pickMode;
+        const from = pickFor, mode = pickMode, adding = pickAdd;
         closePicker();
-        if (mode === 'brush') setBrushCode(it.code); else replaceColor(from, it.code);
+        if (mode === 'brush') {
+          setBrushCode(it.code);
+          if (adding) {
+            state.brush.tool = 'lasso';
+            updateBrushBar();
+            setStatus(T('Цвет ') + it.code + T(' на кисти. Обведите область мышью — все стразы внутри станут этого цвета. Или выберите «Заливка».'), 'ok');
+          }
+        } else replaceColor(from, it.code);
       });
       list.appendChild(b);
     });
@@ -769,14 +777,15 @@
     showPicker();
   }
 
-  function openBrushPicker() {
-    if (state.brush.code === A.EMPTY) state.brush.code = defaultBrushCode(); // из режима «без страз» — к обычному цвету
+  function openBrushPicker(adding) {
+    if (state.brush.code === A.EMPTY || state.brush.code === null) state.brush.code = defaultBrushCode(); // из режима «без страз» — к обычному цвету
     const it = brushItem();
     if (!it || !state.res) return;
     pickFor = it.code;
     pickMode = 'brush';
-    $('pickTitle').textContent = T('Цвет кисти');
-    $('pickSub').textContent = T('Сейчас ') + it.code + T('. Можно взять любой номер из таблицы');
+    pickAdd = adding === true;
+    $('pickTitle').textContent = pickAdd ? T('Добавить цвет') : T('Цвет кисти');
+    $('pickSub').textContent = pickAdd ? T('Выберите любой номер из таблицы — он встанет на кисть, и им можно будет закрасить целую область') : T('Сейчас ') + it.code + T('. Можно взять любой номер из таблицы');
     $('pickHint').textContent = T('Обведённые номера уже есть в схеме, они стоят первыми. Остальные добавятся в схему, когда вы ими нарисуете.');
     const sw = $('pickSwatch');
     sw.textContent = '';
@@ -838,6 +847,9 @@
     $('brushHi').disabled = none;
     $('brushClear').hidden = !paintFits();
     $('brushSize').value = String(b.size);
+    $('brushSize').hidden = b.tool !== 'brush' && b.tool !== 'erase';
+    $('fillMode').hidden = b.tool !== 'fill';
+    $('fillMode').value = b.fillMode;
     document.querySelectorAll('input[name=tool]').forEach(function (r) { r.checked = r.value === b.tool; });
   }
 
@@ -920,24 +932,87 @@
     }
   }
 
-  /* Заливка: все соседние стразы того же цвета, что и под курсором. */
+  /* Насколько оттенок может отличаться от цвета под курсором, чтобы заливка его взяла (ΔE в Lab). */
+  const FILL_TOLERANCE = { exact: 0, similar: 14, wide: 26 };
+
+  /* Какие цвета схемы заливка считает «тем же»: по номеру или по похожести оттенка. */
+  function fillMatcher(target) {
+    const res = state.res, tol = FILL_TOLERANCE[state.brush.fillMode] || 0;
+    if (target === A.EMPTY_CELL || !tol) return function (k) { return k === target; };
+    const lab = res.colors.map(labOf);
+    const t = lab[target], ok = new Uint8Array(res.colors.length);
+    lab.forEach(function (l, k) { const dl = l[0] - t[0], da = l[1] - t[1], db = l[2] - t[2]; ok[k] = dl * dl + da * da + db * db <= tol * tol ? 1 : 0; });
+    return function (k) { return k !== A.EMPTY_CELL && ok[k] === 1; };
+  }
+
+  /* Lab по sRGB (D65) — для сравнения оттенков. */
+  function labOf(c) {
+    const f = function (v) { v /= 255; return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+    const r = f(c.r), g = f(c.g), b = f(c.b);
+    const X = (0.4124 * r + 0.3576 * g + 0.1805 * b) / 0.95047, Y = 0.2126 * r + 0.7152 * g + 0.0722 * b, Z = (0.0193 * r + 0.1192 * g + 0.9505 * b) / 1.08883;
+    const h = function (t) { return t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116; };
+    return [116 * h(Y) - 16, 500 * (h(X) - h(Y)), 200 * (h(Y) - h(Z))];
+  }
+
+  /* Заливка: все соседние стразы того же цвета (или похожего оттенка), что и под курсором. */
   function flood(cx, cy) {
     const res = state.res, cols = res.cols, rows = res.rows, cells = res.cells;
-    const start = cy * cols + cx, target = cells[start];
-    if (target === A.EMPTY_CELL ? state.brush.code === A.EMPTY : res.colors[target].code === state.brush.code) return;
+    const start = cy * cols + cx, target = cells[start], same = fillMatcher(target);
+    if (state.brush.fillMode === 'exact' && (target === A.EMPTY_CELL ? state.brush.code === A.EMPTY : res.colors[target].code === state.brush.code)) return;
     const seen = new Uint8Array(cells.length), stack = [start];
     seen[start] = 1;
     while (stack.length) {
       const i = stack.pop(), x = i % cols, y = (i / cols) | 0;
       setCell(i, state.brush.code);
-      if (x > 0 && !seen[i - 1] && cells[i - 1] === target) { seen[i - 1] = 1; stack.push(i - 1); }
-      if (x < cols - 1 && !seen[i + 1] && cells[i + 1] === target) { seen[i + 1] = 1; stack.push(i + 1); }
-      if (y > 0 && !seen[i - cols] && cells[i - cols] === target) { seen[i - cols] = 1; stack.push(i - cols); }
-      if (y < rows - 1 && !seen[i + cols] && cells[i + cols] === target) { seen[i + cols] = 1; stack.push(i + cols); }
+      if (x > 0 && !seen[i - 1] && same(cells[i - 1])) { seen[i - 1] = 1; stack.push(i - 1); }
+      if (x < cols - 1 && !seen[i + 1] && same(cells[i + 1])) { seen[i + 1] = 1; stack.push(i + 1); }
+      if (y > 0 && !seen[i - cols] && same(cells[i - cols])) { seen[i - cols] = 1; stack.push(i - cols); }
+      if (y < rows - 1 && !seen[i + cols] && same(cells[i + cols])) { seen[i + cols] = 1; stack.push(i + cols); }
+    }
+  }
+
+  /* «Обвести»: линия рисуется по ходу мыши, после отпускания все стразы внутри получают цвет кисти. */
+  function cellPoint(e) {
+    const cv = $('holder').firstChild, res = state.res, r = cv.getBoundingClientRect();
+    return { x: ((e.clientX - r.left) / r.width) * res.cols, y: ((e.clientY - r.top) / r.height) * res.rows };
+  }
+
+  function lassoLine(a, b) {
+    const x = stroke.ctx, s = stroke.cell, w = Math.max(2, x.canvas.width / 450);
+    x.save();
+    x.lineCap = 'round';
+    x.lineWidth = w * 2; x.strokeStyle = '#ffffff';
+    x.beginPath(); x.moveTo(a.x * s, a.y * s); x.lineTo(b.x * s, b.y * s); x.stroke();
+    x.lineWidth = w; x.strokeStyle = '#e8467c';
+    x.beginPath(); x.moveTo(a.x * s, a.y * s); x.lineTo(b.x * s, b.y * s); x.stroke();
+    x.restore();
+  }
+
+  /* Клетки, центры которых внутри многоугольника (правило чётности по строкам). */
+  function lassoFill(pts) {
+    const res = state.res, cols = res.cols, rows = res.rows, n = pts.length;
+    let y0 = Infinity, y1 = -Infinity;
+    pts.forEach(function (p) { if (p.y < y0) y0 = p.y; if (p.y > y1) y1 = p.y; });
+    for (let y = Math.max(0, Math.floor(y0)); y <= Math.min(rows - 1, Math.ceil(y1)); y++) {
+      const cy = y + 0.5, xs = [];
+      for (let i = 0, j = n - 1; i < n; j = i++) {
+        const a = pts[i], b = pts[j];
+        if ((a.y > cy) !== (b.y > cy)) xs.push(a.x + ((cy - a.y) * (b.x - a.x)) / (b.y - a.y));
+      }
+      xs.sort(function (p, q) { return p - q; });
+      for (let k = 0; k + 1 < xs.length; k += 2) {
+        for (let x = Math.max(0, Math.ceil(xs[k] - 0.5)); x <= Math.min(cols - 1, Math.floor(xs[k + 1] - 0.5)); x++) setCell(y * cols + x, state.brush.code);
+      }
     }
   }
 
   function endStroke() {
+    if (stroke && stroke.lasso) {
+      const pts = stroke.lasso;
+      stroke.lasso = null;
+      if (pts.length >= 3) lassoFill(pts);
+      if (!stroke.changes.size) { stroke = null; dropCache(['mosaic', 'scheme']); showTab(); if (pts.length < 3) return; setStatus(T('Внутри обводки нет страз, которые можно перекрасить.')); return; }
+    }
     const st = stroke;
     stroke = null;
     if (!st) return;
@@ -1008,6 +1083,12 @@
     ensurePaintGrid();
     beginStroke();
     if (b.tool === 'fill') { flood(c.x, c.y); endStroke(); lastCell = c; return true; }
+    if (b.tool === 'lasso') {
+      stroke.lasso = [cellPoint(e)];
+      stroke.drag = true;
+      try { $('stage').setPointerCapture(e.pointerId); } catch (err) { /* не критично */ }
+      return true;
+    }
     if (e.shiftKey && lastCell) strokeLine(lastCell, c); else dab(c.x, c.y);
     lastCell = c;
     stroke.drag = true;
@@ -1017,6 +1098,13 @@
 
   function paintMove(e) {
     if (!stroke || !stroke.drag) return;
+    if (stroke.lasso) {
+      const p = cellPoint(e), last = stroke.lasso[stroke.lasso.length - 1];
+      if (Math.abs(p.x - last.x) + Math.abs(p.y - last.y) < 0.35) return;
+      stroke.lasso.push(p);
+      lassoLine(last, p);
+      return;
+    }
     const c = cellAt(e, true);
     if (!c || (c.x === lastCell.x && c.y === lastCell.y)) return;
     strokeLine(lastCell, c);
@@ -2451,7 +2539,10 @@
       stage.scrollTop = pan.top - (e.clientY - pan.y);
     });
     ['pointerup', 'pointercancel'].forEach(function (ev) {
-      stage.addEventListener(ev, function () { endStroke(); pan = null; stage.classList.remove('panning'); });
+      stage.addEventListener(ev, function () {
+        if (ev === 'pointercancel' && stroke && stroke.lasso) stroke.lasso = []; // прерванное касание не перекрашивает область
+        endStroke(); pan = null; stage.classList.remove('panning');
+      });
     });
     stage.addEventListener('contextmenu', function (e) { if (paintActive()) e.preventDefault(); });
     stage.addEventListener('mousedown', function (e) { if (paintActive() && e.button === 1) e.preventDefault(); }); // без автопрокрутки колесом
@@ -2471,12 +2562,18 @@
 
     // кисть
     $('brushToggle').addEventListener('click', toggleBrush);
-    $('brushColor').addEventListener('click', openBrushPicker);
+    $('brushColor').addEventListener('click', function () { openBrushPicker(false); });
+    $('addColor').addEventListener('click', function () {
+      if (!state.res) return;
+      if (!state.brush.on) toggleBrush();
+      openBrushPicker(true);
+    });
+    $('fillMode').addEventListener('change', function (e) { state.brush.fillMode = FILL_TOLERANCE[e.target.value] !== undefined ? e.target.value : 'exact'; });
     $('brushUndo').addEventListener('click', undoStroke);
     $('brushClear').addEventListener('click', clearPaint);
     $('brushSize').addEventListener('change', function (e) { state.brush.size = clamp(+e.target.value || 1, 1, 3); });
     document.querySelectorAll('input[name=tool]').forEach(function (r) {
-      r.addEventListener('change', function () { if (r.checked) state.brush.tool = r.value; });
+      r.addEventListener('change', function () { if (r.checked) { state.brush.tool = r.value; updateBrushBar(); } });
     });
     $('brushRedo').addEventListener('click', redoStroke);
     $('brushHi').addEventListener('click', function () {

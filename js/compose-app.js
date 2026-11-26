@@ -6,8 +6,8 @@
   'use strict';
 
   const T = A.T, P = A.pngEdit, S = A.layoutScan, SI = A.schemeImport, OCR = A.schemeOcr;
-  const ASSET_VERSION = 32; // тот же номер, что в адресах скриптов в compose.html
-  const VERSION = T('версия') + ' 32 · 17.11.2026';
+  const ASSET_VERSION = 33; // тот же номер, что в адресах скриптов в compose.html
+  const VERSION = T('версия') + ' 33 · 26.11.2026';
   const $ = function (id) { return document.getElementById(id); };
   const MAX_PIXELS = 120e6, MAX_LOGOS = 4, LOGO_SIDE = 800, JPEG_MAX_PIXELS = 170e6;
   const PREVIEW_SIDE = 2400;
@@ -138,7 +138,7 @@
       console.error(e);
       const msg = {
         grid: T('Не удалось найти сетку схемы. Нужен файл «Схема для печати.png» из программы.'),
-        legend: T('Сетку нашли, а строки легенды справа от схемы — нет. Нужен файл «Схема для печати.png» из программы, где легенда стоит рядом со схемой.'),
+        legend: T('Сетку нашли, а строк легенды ни справа, ни под схемой — нет. Нужен файл «Схема для печати.png» из программы в полном размере, с легендой рядом со схемой или под ней.'),
         big: T('Файл слишком большой для браузера.'),
         broken: T('Файл повреждён или скачан не полностью. Скачайте его заново.')
       }[e.code] || T('Не удалось прочитать файл.');

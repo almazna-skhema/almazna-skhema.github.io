@@ -23,7 +23,8 @@
   }
 
   /* Маска «чернил» → рамка и уменьшенная до GW×GH копия (доля чернил в ячейке). */
-  function norm(ink, w, x0, y0, x1, y1) {
+  function norm(ink, w, x0, y0, x1, y1, gw, gh) {
+    const GW = gw || 16, GH = gh || 24;
     const out = new Float32Array(GW * GH), bw = x1 - x0 + 1, bh = y1 - y0 + 1;
     for (let gy = 0; gy < GH; gy++) for (let gx = 0; gx < GW; gx++) {
       const sx0 = x0 + (gx * bw) / GW, sx1 = x0 + ((gx + 1) * bw) / GW, sy0 = y0 + (gy * bh) / GH, sy1 = y0 + ((gy + 1) * bh) / GH;
@@ -118,9 +119,37 @@
     return bc;
   }
 
+  /* Номер целиком как одна картинка 48 × 16 — для буквенных номеров (Ecru, White, B5200). */
+  const WW = 48, WH = 16;
+  function wordOfCode(src, r) {
+    const im = grayOf(src, r), ink = new Uint8Array(im.g.length);
+    for (let i = 0; i < ink.length; i++) ink[i] = im.g[i] < 140 ? 1 : 0;
+    const b = bbox(ink, im.w, im.h, 0, im.w - 1);
+    return b ? norm(ink, im.w, b.x0, b.y0, b.x1, b.y1, WW, WH) : null;
+  }
+  const wcache = new Map();
+  function wordTemplate(word, font, bold) {
+    const key = word + '|' + font + '|' + (bold ? 1 : 0);
+    if (wcache.has(key)) return wcache.get(key);
+    const S = 64, cv = A.makeCanvas(S * word.length + S, S * 2), x = cv.getContext('2d', { willReadFrequently: true });
+    x.fillStyle = '#ffffff'; x.fillRect(0, 0, cv.width, cv.height);
+    x.fillStyle = '#000000';
+    x.font = (bold ? 'bold ' : '') + S + 'px "' + font + '", sans-serif';
+    x.textBaseline = 'middle';
+    x.fillText(word, S * 0.3, S);
+    const d = x.getImageData(0, 0, cv.width, cv.height).data, ink = new Uint8Array(cv.width * cv.height);
+    for (let i = 0, p = 0; p < ink.length; i += 4, p++) ink[p] = d[i] < 128 ? 1 : 0;
+    const b = bbox(ink, cv.width, cv.height, 0, cv.width - 1);
+    const t = b ? norm(ink, cv.width, b.x0, b.y0, b.x1, b.y1, WW, WH) : null;
+    cv.width = cv.height = 0;
+    wcache.set(key, t);
+    return t;
+  }
+
   /* rows: [{ sq, code }] (схема программы); src — картинка схемы. → [{ code, symbol, sure }]. */
   function read(src, rows) {
     const codes = new Set(String(A.DMC_RAW || '').trim().split(/\s+/).map(function (p) { return p.split(':')[0]; }));
+    const words = Array.from(codes).filter(function (c) { return !/^\d+$/.test(c); });
     const codeGlyphs = rows.map(function (r) { return glyphsOfCode(src, r.code); });
     const symGlyphs = rows.map(function (r) { return glyphOfSquare(src, r.sq); });
     // шрифт программы — тот, что лучше всего объясняет все цифры
@@ -145,6 +174,14 @@
       let code = '', sure = gs.length > 0;
       gs.forEach(function (g) { const m = best(g, DIGITS.split(''), font, bold); code += m.ch; if (m.margin < 0.01) sure = false; });
       if (!codes.has(code)) { const near = nearestCode(gs, codes, font, bold); if (near) code = near; sure = false; }
+      // буквенный номер: сравниваем слово целиком с Ecru, White, B5200 и с прочитанными цифрами
+      const wimg = words.length ? wordOfCode(src, r.code) : null;
+      if (wimg) {
+        const own = wordTemplate(code, font, bold), dOwn = own ? dist(wimg, own) : Infinity;
+        let bw = '', bd = Infinity;
+        words.forEach(function (w) { const t = wordTemplate(w, font, bold); if (t) { const d = dist(wimg, t); if (d < bd) { bd = d; bw = w; } } });
+        if (bw && bd < dOwn * 0.75) { code = bw; sure = bd < dOwn * 0.5; }
+      }
       const sg = symGlyphs[i];
       const sm = sg ? best(sg, SYMBOLS, sfont, sbold) : { ch: '', margin: 0 };
       return { code: code, symbol: sm.ch, sure: sure, symSure: !!sg && sm.margin > 0.008 };

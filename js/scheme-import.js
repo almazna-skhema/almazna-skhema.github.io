@@ -8,8 +8,96 @@
   const INK = 150; // темнее — чернила (рамка квадратика, цифры)
 
   /* g — яркость (layoutScan.grayPlane), grid — layoutScan.findGrid.
-   * Возвращает строки легенды [{ sq: {x0,y0,x1,y1}, code: {x0,y0,x1,y1} }] в порядке чтения. */
+   * Возвращает строки легенды [{ sq: {x0,y0,x1,y1}, code: {x0,y0,x1,y1} }] в порядке чтения.
+   * Легенда бывает справа от сетки (вертикальные схемы) или под ней (горизонтальные) — берём ту,
+   * где нашлось больше строк. */
   function findLegend(g, W, H, grid) {
+    const right = findLegendRight(g, W, H, grid), below = findLegendBelow(g, W, H, grid);
+    return below.length > right.length ? below : right;
+  }
+
+  /* Легенда под сеткой: столбцы строк «квадратик — номер — штуки, граммы». Квадратики ищем по рамке
+   * (левая и правая стороны — вертикальные отрезки одной длины), а не по пробелам: заголовок
+   * «DMC 447шт (…)» бывает нарисован вплотную к квадратику соседнего столбца. */
+  function findLegendBelow(g, W, H, grid) {
+    const top = Math.round(grid.ys[grid.rows] + grid.pitch * 0.6);
+    if (top >= H - 10) return [];
+    const smin = Math.max(7, Math.round(grid.pitch * 0.45)), smax = Math.max(smin + 2, Math.round(grid.pitch * 3));
+    // вертикальные отрезки тёмного по каждому столбцу точек
+    const runs = new Array(W);
+    for (let x = 0; x < W; x++) {
+      let y0 = -1, list = null;
+      for (let y = top; y <= H; y++) {
+        const dark = y < H && g[y * W + x] < 200;
+        if (dark && y0 < 0) y0 = y;
+        else if (!dark && y0 >= 0) {
+          const L = y - y0;
+          if (L >= smin && L <= smax) (list || (list = [])).push([y0, y - 1]);
+          y0 = -1;
+        }
+      }
+      runs[x] = list;
+    }
+    const found = [];
+    const inside = function (x, y) { return found.some(function (q) { return x >= q.x0 && x <= q.x1 && y >= q.y0 && y <= q.y1; }); };
+    for (let x = 0; x < W; x++) {
+      const list = runs[x];
+      if (!list) continue;
+      list.forEach(function (r) {
+        if (inside(x, r[0])) return;
+        const L = r[1] - r[0] + 1;
+        for (let dx = -2; dx <= 2; dx++) {
+          const x2 = x + L - 1 + dx, other = x2 > x && x2 < W ? runs[x2] : null;
+          if (!other) continue;
+          const m = other.find(function (o) { return Math.abs(o[0] - r[0]) <= 2 && Math.abs(o[1] - r[1]) <= 2; });
+          if (!m) continue;
+          const sq = { x0: x, y0: Math.min(r[0], m[0]), x1: x2, y1: Math.max(r[1], m[1]) };
+          // рамка бывает толщиной в несколько точек — правый край доводим до её внешней стороны
+          for (let k = 0; k < 4 && sq.x1 + 1 < W && darkCol(g, W, sq.x1 + 1, sq.y0, sq.y1); k++) sq.x1++;
+          const sw = sq.x1 - sq.x0 + 1, sh = sq.y1 - sq.y0 + 1;
+          if (Math.abs(sw - sh) > Math.max(3, sw * 0.18) || !boxed(g, W, sq)) continue;
+          found.push(sq);
+          break;
+        }
+      });
+    }
+    if (found.length < 2) return [];
+    const size = median(found.map(function (q) { return q.x1 - q.x0 + 1; }));
+    const rows = [];
+    found.forEach(function (sq) {
+      if (Math.abs(sq.x1 - sq.x0 + 1 - size) > Math.max(3, size * 0.15)) return;
+      const code = textRight(g, W, sq, size);
+      if (code) rows.push({ sq: sq, code: code });
+    });
+    rows.sort(function (a, b) { return Math.abs(a.sq.x0 - b.sq.x0) > size ? a.sq.x0 - b.sq.x0 : a.sq.y0 - b.sq.y0; });
+    return rows;
+  }
+
+  function darkCol(g, W, x, y0, y1) {
+    let n = 0;
+    for (let y = y0; y <= y1; y++) if (g[y * W + x] < 200) n++;
+    return n >= (y1 - y0 + 1) * 0.8;
+  }
+
+  /* Слово справа от квадратика в пределах его высоты: номер цвета до первого широкого пробела. */
+  function textRight(g, W, sq, size) {
+    const gapMin = Math.max(6, size * 0.45), maxSkip = Math.round(size * 2.5), x1max = Math.min(W - 1, sq.x1 + size * 8);
+    const col = function (x) { for (let y = sq.y0; y <= sq.y1; y++) if (g[y * W + x] < INK) return true; return false; };
+    let x = sq.x1 + 1;
+    while (x <= sq.x1 + 4 && darkCol(g, W, x, sq.y0, sq.y1)) x++; // остаток рамки
+    while (x <= x1max && x - sq.x1 <= maxSkip && !col(x)) x++;
+    if (x > x1max || x - sq.x1 > maxSkip) return null;
+    const s0 = x;
+    let last = x;
+    for (; x <= x1max; x++) {
+      if (col(x)) last = x;
+      else if (x - last > gapMin) break;
+    }
+    return tight(g, W, s0, sq.y0, last, sq.y1);
+  }
+
+  /* Легенда справа от сетки (как в «Схема для печати.png» вертикальных схем). */
+  function findLegendRight(g, W, H, grid) {
     const gx1 = Math.round(grid.xs[grid.cols] + grid.pitch * 0.6);
     if (gx1 >= W - 20) return [];
     // полосы строк: подряд идущие строки точек, где справа от сетки есть чернила

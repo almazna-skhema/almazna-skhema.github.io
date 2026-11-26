@@ -6,8 +6,8 @@
 
   const T = A.T, CL = A.collage, TX = A.canvasText;
   const FX = function () { return A.canvasFx; }; // модуль эффектов может не загрузиться — тогда без эффектов
-  const ASSET_VERSION = 32; // тот же номер, что в адресах скриптов в canvas.html
-  const VERSION = T('версия') + ' 32 · 17.11.2026';
+  const ASSET_VERSION = 33; // тот же номер, что в адресах скриптов в canvas.html
+  const VERSION = T('версия') + ' 33 · 26.11.2026';
   const $ = function (id) { return document.getElementById(id); };
   // телефоны и планшеты не держат большие холсты в памяти — там пределы скромнее
   const COARSE = !!window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
@@ -18,6 +18,7 @@
   const MAX_PHOTOS = 20;
   const SAVED = ['wCm', 'hCm', 'wrap', 'wrapMode', 'wrapColor', 'colorMode', 'gap', 'margin', 'radius', 'bgColor'];
   const ADJUST = ['brightness', 'contrast', 'saturation', 'warmth', 'sharp', 'vignette'];
+  const PROJECT_FIELDS = SAVED.concat(ADJUST, ['tone', 'fxSize', 'fxRelief', 'fxAmount', 'order']); // что хранится в файле проекта
   const STEP_NAMES = { 1: 'Фото', 2: 'Размер', 3: 'Коллаж', 4: 'Эффекты', 5: 'Текст', 6: 'Файл' };
   const LAST = 6;
   const state = {
@@ -811,7 +812,7 @@
         await wait(0);
       }
       const fields = {};
-      SAVED.concat(ADJUST, ['tone', 'fxSize', 'fxRelief', 'fxAmount', 'order']).forEach(function (id) { fields[id] = $(id).value; });
+      PROJECT_FIELDS.forEach(function (id) { fields[id] = $(id).value; });
       fields.autoLevel = $('autoLevel').checked;
       const fonts = [];
       state.texts.forEach(function (L) { if (TX.isUserFont(L.font) && !fonts.some(function (f) { return f.family === L.font; })) fonts.push({ family: L.font, data: TX.fontData(L.font) }); });
@@ -826,6 +827,27 @@
     setBusy(false);
   }
 
+  /* Надпись из файла проекта: только известные поля нужных типов, числа — в разумных пределах. */
+  function cleanLayer(L) {
+    if (!L || typeof L !== 'object' || typeof L.text !== 'string') return null;
+    const out = TX.newLayer(''), num = function (v, lo, hi, def) { v = +v; return isFinite(v) ? clamp(v, lo, hi) : def; };
+    const color = function (v, def) { return typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v) ? v : def; };
+    out.text = L.text.slice(0, 300);
+    if (typeof L.font === 'string' && L.font.length <= 60) out.font = L.font;
+    out.size = num(L.size, 0.3, 60, out.size); out.opacity = num(L.opacity, 0, 100, 100); out.rot = num(L.rot, -180, 180, 0);
+    out.spacing = num(L.spacing, -20, 100, 0); out.lineH = num(L.lineH, 0.5, 3, out.lineH);
+    out.x = num(L.x, -0.5, 1.5, 0.5); out.y = num(L.y, -0.5, 1.5, 0.85);
+    out.bold = L.bold === true; out.italic = L.italic === true;
+    out.align = ['left', 'center', 'right'].indexOf(L.align) >= 0 ? L.align : 'center';
+    out.fill = ['color', 'gold', 'silver', 'rose'].indexOf(L.fill) >= 0 ? L.fill : 'color';
+    out.color = color(L.color, out.color);
+    const sh = L.shadow || {}, ol = L.outline || {}, pl = L.plate || {};
+    out.shadow = { on: sh.on === true, color: color(sh.color, '#000000'), alpha: num(sh.alpha, 0, 100, 60), blur: num(sh.blur, 0, 30, 1.5), dx: num(sh.dx, -30, 30, 0.5), dy: num(sh.dy, -30, 30, 0.7) };
+    out.outline = { on: ol.on === true, color: color(ol.color, '#000000'), width: num(ol.width, 0, 10, 0.6) };
+    out.plate = { on: pl.on === true, color: color(pl.color, '#ffffff'), alpha: num(pl.alpha, 0, 100, 80), pad: num(pl.pad, 0, 80, 6), radius: num(pl.radius, 0, 80, 3) };
+    return out;
+  }
+
   async function openProject(file) {
     if (!file || state.busy) return;
     if (file.size > 400e6) { setStatus(T('Файл проекта слишком большой.'), 'error'); return; }
@@ -833,7 +855,11 @@
     try {
       const o = JSON.parse(await file.text());
       if (!o || o.app !== 'almaz-canvas' || !Array.isArray(o.photos) || !o.photos.length) throw new Error('не проект');
-      for (const f of (o.fonts || [])) { if (f && typeof f.family === 'string' && typeof f.data === 'string') { try { await TX.addFontData(f.family, f.data); } catch (e) { /* шрифт не загрузился — будет запасной */ } } }
+      for (const f of (Array.isArray(o.fonts) ? o.fonts.slice(0, 20) : [])) {
+        if (f && typeof f.family === 'string' && typeof f.data === 'string' && f.family.length <= 60 && f.data.length <= 21e6 && /^[A-Za-z0-9+/=]*$/.test(f.data)) {
+          try { await TX.addFontData(f.family, f.data); } catch (e) { /* шрифт не загрузился — будет запасной */ }
+        }
+      }
       TX.resetCache();
       clearPhotos();
       for (const it of o.photos.slice(0, MAX_PHOTOS)) {
@@ -843,12 +869,13 @@
       }
       if (!state.photos.length) throw new Error('нет фото');
       state.photos.forEach(function (ph) { rebuildSource(ph); ph.budget = photoBudget(state.photos.length); });
-      const f = o.fields || {};
-      Object.keys(f).forEach(function (id) { const el = $(id); if (!el || id === 'autoLevel') return; if (typeof f[id] === 'string') el.value = f[id]; });
-      $('autoLevel').checked = !!f.autoLevel;
-      state.effect = typeof o.effect === 'string' ? o.effect : 'none';
-      state.tpl = typeof o.tpl === 'string' ? o.tpl : '';
-      state.texts = (Array.isArray(o.texts) ? o.texts : []).filter(function (L) { return L && typeof L.text === 'string'; }).map(function (L) { return Object.assign(TX.newLayer(''), L); });
+      // из файла берём только известные поля и только строки — чужой файл не может трогать остальную страницу
+      const f = o.fields && typeof o.fields === 'object' ? o.fields : {};
+      PROJECT_FIELDS.forEach(function (id) { if (typeof f[id] === 'string' && f[id].length <= 200) $(id).value = f[id]; });
+      $('autoLevel').checked = f.autoLevel === true;
+      state.effect = typeof o.effect === 'string' && FX() && FX().EFFECTS.some(function (e) { return e.id === o.effect; }) ? o.effect : 'none';
+      state.tpl = typeof o.tpl === 'string' ? o.tpl.slice(0, 40) : '';
+      state.texts = (Array.isArray(o.texts) ? o.texts.slice(0, 50) : []).map(cleanLayer).filter(Boolean);
       state.tsel = state.texts.length ? 0 : -1;
       state.sel = 0;
       afterPhotos();
