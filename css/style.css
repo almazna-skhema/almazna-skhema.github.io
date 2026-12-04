@@ -341,6 +341,15 @@ button.swatch-btn.custom { box-shadow: 0 0 0 2px var(--panel), 0 0 0 3.5px var(-
 
 .excluded { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12.5px; color: var(--muted); }
 .chip { padding: 3px 8px; font-size: 12.5px; border-radius: 999px; background: var(--field); }
+/* оформление макета: цвет надписей и рамки */
+.look { display: flex; flex-direction: column; gap: 8px; }
+.look-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 13px; color: var(--muted); }
+.tones { display: flex; align-items: center; gap: 7px; flex: none; }
+.tones button { height: 30px; padding: 0 10px; font-size: 13px; }
+.tones button.tone { width: 30px; padding: 0; border: 1px solid rgba(128, 128, 128, 0.55); }
+.tones input[type="color"] { width: 36px; }
+.tones button[aria-pressed="true"], .tones input[type="color"].on { box-shadow: 0 0 0 2px var(--panel), 0 0 0 3.5px var(--accent); }
+.tones button[data-color="auto"][aria-pressed="true"] { color: var(--accent); border-color: var(--accent); }
 
 /* ---------- кисть ---------- */
 button.toggle[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
@@ -483,6 +492,8 @@ input[type="color"] { width: 44px; height: 30px; padding: 0; border: 1px solid v
   .pick-item { padding: 8px 6px; }
   .sym-item { height: 44px; }
   .chip { padding: 7px 11px; }
+  .tones button { height: 36px; }
+  .tones button.tone { width: 36px; }
   .stepper button span { width: 30px; height: 30px; }
 }
 

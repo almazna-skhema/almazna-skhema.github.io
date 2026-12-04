@@ -4,7 +4,7 @@
   'use strict';
 
   const T = A.T, J = A.jpegEdit, P = A.pngEdit, S = A.layoutScan;
-  const VERSION = T('версия') + ' 33 · 26.11.2026';
+  const VERSION = T('версия') + ' 34 · 04.12.2026';
   const $ = function (id) { return document.getElementById(id); };
   // больше браузер не удержит вместе со всеми расчётами; на телефоне и планшете памяти меньше
   const PHONE = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);

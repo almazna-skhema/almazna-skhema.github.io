@@ -6,8 +6,8 @@
   'use strict';
 
   const T = A.T, P = A.pngEdit, S = A.layoutScan, SI = A.schemeImport, OCR = A.schemeOcr;
-  const ASSET_VERSION = 33; // тот же номер, что в адресах скриптов в compose.html
-  const VERSION = T('версия') + ' 33 · 26.11.2026';
+  const ASSET_VERSION = 34; // тот же номер, что в адресах скриптов в compose.html
+  const VERSION = T('версия') + ' 34 · 04.12.2026';
   const $ = function (id) { return document.getElementById(id); };
   const MAX_PIXELS = 120e6, MAX_LOGOS = 4, LOGO_SIDE = 800, JPEG_MAX_PIXELS = 170e6;
   const PREVIEW_SIDE = 2400;
@@ -39,6 +39,21 @@
     try { const o = readSettings(); o.urls = $('urls').value; localStorage.setItem('almaz-settings', JSON.stringify(o)); } catch (e) { /* не запомнится */ }
   }
   function urls() { return $('urls').value.split('\n').map(function (s) { return s.trim(); }).filter(Boolean).slice(0, 3); }
+
+  // оформление макета (цвет надписей, цвет и толщина рамки) — тоже общее с «Алмазной схемой»
+  const LOOK = ['headColor', 'frameColor', 'frameWidth'];
+  function loadLook() {
+    const o = readSettings();
+    LOOK.forEach(function (id) { if (typeof o[id] === 'string' && o[id].length <= 20) $(id).value = o[id]; });
+    if (!$('frameWidth').value) $('frameWidth').value = '0.3'; // в списке нет такого значения
+  }
+  function saveLook() {
+    try { const o = readSettings(); LOOK.forEach(function (id) { o[id] = $(id).value; }); localStorage.setItem('almaz-settings', JSON.stringify(o)); } catch (e) { /* не запомнится */ }
+  }
+  function frameMm() {
+    const v = parseFloat($('frameWidth').value);
+    return isFinite(v) ? Math.min(2, Math.max(0, v)) : 0.3;
+  }
 
   function loadLogoData(o) {
     return new Promise(function (resolve) {
@@ -359,7 +374,8 @@
       pitch: sc.pitchMm, wCm: Math.round((sc.cols * sc.pitchMm) / 10), hCm: Math.round((sc.rows * sc.pitchMm) / 10),
       article: $('article').value.trim(), title: $('title').value.trim(), urls: urls(),
       logos: state.logos.map(function (l) { return l.img; }), focusX: 0.5, focusY: 0.5,
-      legendImages: sc.legend, light: true
+      legendImages: sc.legend, light: true,
+      headColor: $('headColor').value, frameColor: $('frameColor').value, frameMm: frameMm()
     };
   }
 
@@ -726,8 +742,15 @@
       b.addEventListener('blur', hide);
       b.addEventListener('click', function (e) { e.preventDefault(); e.stopPropagation(); show(b); });
       const target = p.previousElementSibling;
+      const label = target && target.tagName === 'LABEL' ? Array.prototype.find.call(target.childNodes, function (n) { return n.nodeType === 3 && n.nodeValue.trim(); }) : null;
       if (target && /^H[23]$/.test(target.tagName)) target.appendChild(b);
-      else p.parentElement.insertBefore(b, p);
+      else if (label) {
+        // значок сразу за названием поля, как в «Алмазной схеме»
+        const wrap = el('span', 'with-info');
+        wrap.appendChild(document.createTextNode(label.nodeValue.trim()));
+        wrap.appendChild(b);
+        target.replaceChild(wrap, label);
+      } else p.parentElement.insertBefore(b, p);
       p.remove();
     });
     document.addEventListener('click', hide);
@@ -745,6 +768,10 @@
     });
     $('urls').value = typeof readSettings().urls === 'string' ? readSettings().urls.slice(0, 300) : '';
     restoreLogos();
+    loadLook();
+    A.colorChoice($('headColor'));
+    A.colorChoice($('frameColor'));
+    LOOK.forEach(function (id) { $(id).addEventListener(id === 'frameWidth' ? 'change' : 'input', function () { saveLook(); schedule(); }); });
     ['drop', 'emptyPick'].forEach(function (id) { $(id).addEventListener('click', function () { $('file').click(); }); });
     $('file').addEventListener('change', function (e) { loadFiles(e.target.files); e.target.value = ''; });
     document.addEventListener('dragover', function (e) { e.preventDefault(); });

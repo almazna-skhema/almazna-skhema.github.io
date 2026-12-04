@@ -11,7 +11,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <meta name="theme-color" content="#2f5bea">
-  <link rel="stylesheet" href="css/style.css?v=33">
+  <link rel="stylesheet" href="css/style.css?v=34">
 </head>
 <body>
   <svg class="sprite" aria-hidden="true">
@@ -202,6 +202,38 @@
         <label>Адреса сайта (до трёх строк)
           <textarea id="urls" rows="2" maxlength="300" placeholder="www.example.com" data-kind="meta"></textarea>
         </label>
+        <div class="look">
+          <div class="look-row">
+            <span>Цвет надписей</span>
+            <div class="tones" data-color-for="headColor" role="group" aria-label="Цвет надписей">
+              <button type="button" data-color="auto" title="Как раньше: светлые буквы на тёмном фоне, тёмные на светлом">Авто</button>
+              <button type="button" class="tone" data-color="#ffffff" title="Белый" aria-label="Белый"></button>
+              <button type="button" class="tone" data-color="#111111" title="Чёрный" aria-label="Чёрный"></button>
+              <input type="color" value="#d9b44a" title="Свой цвет" aria-label="Свой цвет">
+            </div>
+          </div>
+          <input type="hidden" id="headColor" value="auto" data-kind="meta">
+          <div class="look-row">
+            <span>Цвет рамки</span>
+            <div class="tones" data-color-for="frameColor" role="group" aria-label="Цвет рамки">
+              <button type="button" data-color="auto" title="Как раньше: белая на тёмном фоне, тёмная на светлом">Авто</button>
+              <button type="button" class="tone" data-color="#ffffff" title="Белый" aria-label="Белый"></button>
+              <button type="button" class="tone" data-color="#111111" title="Чёрный" aria-label="Чёрный"></button>
+              <input type="color" value="#808080" title="Свой цвет" aria-label="Свой цвет">
+            </div>
+          </div>
+          <input type="hidden" id="frameColor" value="auto" data-kind="meta">
+          <label>Рамка вокруг схемы
+            <select id="frameWidth" data-kind="meta">
+              <option value="0">Без рамки</option>
+              <option value="0.15">Очень тонкая — 0,15 мм</option>
+              <option value="0.3" selected>Тонкая — 0,3 мм</option>
+              <option value="0.5">Средняя — 0,5 мм</option>
+              <option value="0.7">Толстая — 0,7 мм</option>
+            </select>
+          </label>
+          <p class="hint">Цвет букв в шапке листа (артикул, размер, название, сайты) и линии вокруг схемы. Если надпись теряется на фоне картинки, выберите белый или чёрный — или свой цвет кнопкой справа.</p>
+        </div>
         <div class="card">
           <div class="card-info">
             <b>QR-коды и логотип</b>
@@ -383,12 +415,12 @@
 
   <div class="tip" id="tip" role="tooltip" hidden></div>
 
-  <script src="js/i18n.js?v=33"></script>
-  <script src="js/palette-dmc.js?v=33"></script>
-  <script src="js/files.js?v=33"></script>
-  <script src="js/engine.js?v=33"></script>
-  <script src="js/render.js?v=33"></script>
-  <script src="js/app.js?v=33"></script>
-  <script src="js/pwa.js?v=33"></script>
+  <script src="js/i18n.js?v=34"></script>
+  <script src="js/palette-dmc.js?v=34"></script>
+  <script src="js/files.js?v=34"></script>
+  <script src="js/engine.js?v=34"></script>
+  <script src="js/render.js?v=34"></script>
+  <script src="js/app.js?v=34"></script>
+  <script src="js/pwa.js?v=34"></script>
 </body>
 </html>

@@ -476,7 +476,47 @@
     x.closePath();
   }
 
-  /* meta: wCm, hCm, pitch, shape, article, title, urls[], logos (картинки для низа листа), focusX, focusY
+  const HEX = /^#[0-9a-f]{6}$/i;
+  function clampNum(v, lo, hi) { return Math.min(hi, Math.max(lo, v)); }
+  function hexLum(h) {
+    const n = parseInt(h.slice(1), 16);
+    return (0.2126 * (n >> 16) + 0.7152 * ((n >> 8) & 255) + 0.0722 * (n & 255)) / 255;
+  }
+
+  /* Выбор цвета кнопками «Авто» / готовые цвета / свой цвет для оформления макета.
+   * Значение хранится в скрытом поле input (auto или #rrggbb); при выборе поле получает событие input.
+   * Возвращает функцию, которая показывает текущее значение поля (после загрузки настроек). */
+  function colorChoice(input) {
+    const box = document.querySelector('[data-color-for="' + input.id + '"]');
+    const custom = box.querySelector('input[type=color]');
+    const btns = Array.prototype.slice.call(box.querySelectorAll('button[data-color]'));
+    function show() {
+      const v = HEX.test(input.value) ? input.value.toLowerCase() : 'auto';
+      let preset = false;
+      btns.forEach(function (b) {
+        const on = b.dataset.color === v;
+        if (on) preset = true;
+        b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
+      custom.classList.toggle('on', !preset);
+      if (!preset) custom.value = v;
+    }
+    function set(v) {
+      input.value = v;
+      show();
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    btns.forEach(function (b) {
+      if (b.dataset.color !== 'auto') b.style.background = b.dataset.color;
+      b.addEventListener('click', function () { set(b.dataset.color); });
+    });
+    custom.addEventListener('input', function () { set(custom.value.toLowerCase()); });
+    show();
+    return show;
+  }
+
+  /* meta: wCm, hCm, pitch, shape, article, title, urls[], logos (картинки для низа листа), focusX, focusY,
+   * headColor и frameColor (#rrggbb или auto), frameMm — толщина рамки вокруг схемы в мм (0 — без рамки)
    * src — исходная картинка (или null), scheme — готовый холст схемы с тем же cellPx */
   function renderLayout(res, meta, src, cellPx, scheme) {
     const pxmm = cellPx / meta.pitch;
@@ -505,12 +545,19 @@
       x.fillRect(0, 0, W, H);
     }
 
-    // схема и рамка вокруг: тонкая белая или (светлое оформление) тёмная
+    // цвета надписей и рамки: свой (#rrggbb) или «авто» — белые на тёмном оформлении, тёмные на светлом
+    const headColor = HEX.test(meta.headColor || '') ? meta.headColor : (meta.light ? '#111111' : '#ffffff');
+    const frameColor = HEX.test(meta.frameColor || '') ? meta.frameColor : (meta.light ? '#1c1c1c' : '#ffffff');
+    const frameMm = typeof meta.frameMm === 'number' && isFinite(meta.frameMm) ? clampNum(meta.frameMm, 0, 2) : (meta.light ? 0.7 : 0.35);
+
+    // схема и рамка вокруг неё (толщина 0 — без рамки)
     x.drawImage(scheme, M, M, sw, sh);
-    x.strokeStyle = meta.light ? '#1c1c1c' : '#ffffff';
-    x.lineWidth = Math.max(1, mm(meta.light ? 0.7 : 0.35));
-    const fo = mm(1.2);
-    x.strokeRect(M - fo, M - fo, sw + fo * 2, sh + fo * 2);
+    if (frameMm > 0) {
+      x.strokeStyle = frameColor;
+      x.lineWidth = Math.max(1, mm(frameMm));
+      const fo = mm(1.2);
+      x.strokeRect(M - fo, M - fo, sw + fo * 2, sh + fo * 2);
+    }
 
     // шапка: артикул и размер, название, миниатюра, адреса
     const blocks = [];
@@ -538,7 +585,10 @@
     const cy = mm(14);
     let bx = (W - totalW * k) / 2;
     x.save();
-    const shadow = meta.light ? 'transparent' : 'rgba(0,0,0,0.65)';
+    // тень — противоположная цвету букв, чтобы надпись отделялась от фона; у светлого оформления
+    // с цветом «авто» тени нет, как у макетов из программы
+    const ownHead = HEX.test(meta.headColor || '');
+    const shadow = meta.light && !ownHead ? 'transparent' : hexLum(headColor) > 0.5 ? 'rgba(0,0,0,0.65)' : 'rgba(255,255,255,0.6)';
     x.shadowColor = shadow;
     x.shadowBlur = mm(1.4);
     blocks.forEach(function (b) {
@@ -555,7 +605,7 @@
       } else {
         const size = b.size * k, lh = size * 1.3;
         x.font = boldFont(size);
-        x.fillStyle = meta.light ? '#111111' : '#ffffff';
+        x.fillStyle = headColor;
         x.textAlign = 'left';
         x.textBaseline = 'middle';
         const y0 = cy - ((b.lines.length - 1) * lh) / 2;
@@ -880,6 +930,7 @@
   A.renderLegend = renderLegend;
   A.legendCsv = legendCsv;
   A.renderLayout = renderLayout;
+  A.colorChoice = colorChoice;
   A.drawSymbol = drawSymbol;
   A.printed = printed;
   A.layoutCells = layoutCells;
