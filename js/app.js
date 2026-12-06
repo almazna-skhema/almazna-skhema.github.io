@@ -4,8 +4,8 @@
 
   const T = A.T; // перевод надписи на выбранный язык
 
-  const ASSET_VERSION = 34; // тот же номер, что в адресах скриптов в index.html
-  const VERSION = T('версия') + ' 34 · 04.12.2026';
+  const ASSET_VERSION = 35; // тот же номер, что в адресах скриптов в index.html
+  const VERSION = T('версия') + ' 35 · 06.12.2026';
   const $ = function (id) { return document.getElementById(id); };
   const defaultPal = A.parsePalette(A.DMC_RAW);
   let pal = defaultPal;      // действующая таблица цветов
@@ -391,12 +391,19 @@
   }
 
   // ---------- предпросмотр ----------
+  function smallDevice() {
+    const mem = navigator.deviceMemory;
+    return isNarrow() || (typeof mem === 'number' && mem < 4);
+  }
+
   function previewCell(kind) {
     const res = state.res, p = state.p;
     const cells = kind === 'layout' ? A.layoutCells(res, p.pitch) : res;
     const base = kind === 'scheme' ? 20 : 10;
     let c = clamp(Math.ceil(1400 / Math.max(cells.cols, cells.rows)), base, 48); // маленькие холсты рисуем крупнее, чтобы не мылились
-    const maxArea = kind === 'scheme' ? 16e6 : 6e6;
+    // мозаику на компьютере рисуем крупнее: у большого холста клетка иначе выходит в 4–5 точек
+    // и камешки при увеличении превращаются в плоские квадраты. На телефоне памяти меньше — как раньше
+    const maxArea = kind === 'scheme' || (kind === 'mosaic' && !smallDevice()) ? 16e6 : 6e6;
     while (c > 2 && cells.cols * cells.rows * c * c > maxArea) c--;
     return c;
   }

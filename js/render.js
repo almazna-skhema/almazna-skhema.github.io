@@ -42,9 +42,21 @@
       x.fill();
       return cv;
     }
-    if (s < 5) {
+    if (s < 3) {
       x.fillStyle = c.hex;
       x.fillRect(0, 0, s, s);
+      return cv;
+    }
+    if (s < 5) {
+      // мелкая клетка (большой холст): грани в одну точку — светлая сверху и слева, тень снизу и справа,
+      // чтобы и здесь при увеличении были видны отдельные камешки, а не сплошные квадраты
+      x.fillStyle = shade(c, 0.7);
+      x.fillRect(0, 0, s, s);
+      x.fillStyle = shade(c, 1.3);
+      x.fillRect(0, 0, s - 1, 1);
+      x.fillRect(0, 0, 1, s - 1);
+      x.fillStyle = c.hex;
+      x.fillRect(1, 1, s - 2, s - 2);
       return cv;
     }
     x.fillStyle = shade(c, 0.74);

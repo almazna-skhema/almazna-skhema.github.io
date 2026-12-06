@@ -6,8 +6,8 @@
   'use strict';
 
   const T = A.T, P = A.pngEdit, S = A.layoutScan, SI = A.schemeImport, OCR = A.schemeOcr;
-  const ASSET_VERSION = 34; // тот же номер, что в адресах скриптов в compose.html
-  const VERSION = T('версия') + ' 34 · 04.12.2026';
+  const ASSET_VERSION = 35; // тот же номер, что в адресах скриптов в compose.html
+  const VERSION = T('версия') + ' 35 · 06.12.2026';
   const $ = function (id) { return document.getElementById(id); };
   const MAX_PIXELS = 120e6, MAX_LOGOS = 4, LOGO_SIDE = 800, JPEG_MAX_PIXELS = 170e6;
   const PREVIEW_SIDE = 2400;
