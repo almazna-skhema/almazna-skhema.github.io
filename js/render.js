@@ -528,7 +528,8 @@
   }
 
   /* meta: wCm, hCm, pitch, shape, article, title, urls[], logos (картинки для низа листа), focusX, focusY,
-   * headColor и frameColor (#rrggbb или auto), frameMm — толщина рамки вокруг схемы в мм (0 — без рамки)
+   * headColor, frameColor и bgColor — фон полей (#rrggbb или auto: размытая картинка), frameMm — толщина рамки
+   * вокруг схемы в мм (0 — без рамки)
    * src — исходная картинка (или null), scheme — готовый холст схемы с тем же cellPx */
   function renderLayout(res, meta, src, cellPx, scheme) {
     const pxmm = cellPx / meta.pitch;
@@ -538,10 +539,15 @@
     const W = sw + M * 2, H = sh + M * 2;
     const cv = A.makeCanvas(W, H), x = cv.getContext('2d');
 
-    // фон — размытая исходная картинка на весь лист
-    x.fillStyle = '#2b3a55';
+    // фон полей: свой цвет (meta.bgColor, например белый — для картинок на белом фоне)
+    // или размытая исходная картинка на весь лист
+    const ownBg = HEX.test(meta.bgColor || '');
+    // светлое оформление — тёмные рамка и надписи «авто»: у светлого фона полей или meta.light
+    // (как у макетов типографии из программы)
+    const light = ownBg ? hexLum(meta.bgColor) > 0.5 : !!meta.light;
+    x.fillStyle = ownBg ? meta.bgColor : '#2b3a55';
     x.fillRect(0, 0, W, H);
-    if (src) {
+    if (src && !ownBg) {
       const iw = src.naturalWidth || src.width, ih = src.naturalHeight || src.height;
       const bw = 40, bh = Math.max(2, Math.round((bw * H) / W));
       const tiny = A.downscale(src, A.cropRect(iw, ih, W, H, 0.5, 0.5), bw, bh);
@@ -552,15 +558,14 @@
       x.imageSmoothingEnabled = true;
       x.imageSmoothingQuality = 'high';
       x.drawImage(mid, 0, 0, W, H);
-      // meta.light — светлое оформление, как у макетов типографии из программы: фон светлее, тёмная рамка и надписи
-      x.fillStyle = meta.light ? 'rgba(255,255,255,0.2)' : 'rgba(12,20,40,0.16)';
+      x.fillStyle = light ? 'rgba(255,255,255,0.2)' : 'rgba(12,20,40,0.16)';
       x.fillRect(0, 0, W, H);
     }
 
     // цвета надписей и рамки: свой (#rrggbb) или «авто» — белые на тёмном оформлении, тёмные на светлом
-    const headColor = HEX.test(meta.headColor || '') ? meta.headColor : (meta.light ? '#111111' : '#ffffff');
-    const frameColor = HEX.test(meta.frameColor || '') ? meta.frameColor : (meta.light ? '#1c1c1c' : '#ffffff');
-    const frameMm = typeof meta.frameMm === 'number' && isFinite(meta.frameMm) ? clampNum(meta.frameMm, 0, 2) : (meta.light ? 0.7 : 0.35);
+    const headColor = HEX.test(meta.headColor || '') ? meta.headColor : (light ? '#111111' : '#ffffff');
+    const frameColor = HEX.test(meta.frameColor || '') ? meta.frameColor : (light ? '#1c1c1c' : '#ffffff');
+    const frameMm = typeof meta.frameMm === 'number' && isFinite(meta.frameMm) ? clampNum(meta.frameMm, 0, 2) : (light ? 0.7 : 0.35);
 
     // схема и рамка вокруг неё (толщина 0 — без рамки)
     x.drawImage(scheme, M, M, sw, sh);
@@ -600,7 +605,7 @@
     // тень — противоположная цвету букв, чтобы надпись отделялась от фона; у светлого оформления
     // с цветом «авто» тени нет, как у макетов из программы
     const ownHead = HEX.test(meta.headColor || '');
-    const shadow = meta.light && !ownHead ? 'transparent' : hexLum(headColor) > 0.5 ? 'rgba(0,0,0,0.65)' : 'rgba(255,255,255,0.6)';
+    const shadow = (light && !ownHead) || ownBg ? 'transparent' : hexLum(headColor) > 0.5 ? 'rgba(0,0,0,0.65)' : 'rgba(255,255,255,0.6)';
     x.shadowColor = shadow;
     x.shadowBlur = mm(1.4);
     blocks.forEach(function (b) {
@@ -610,7 +615,7 @@
         const th = thumbH * k, tw = b.w * k;
         x.drawImage(src, r.x, r.y, r.w, r.h, bx, cy - th / 2, tw, th);
         x.shadowColor = 'transparent';
-        x.strokeStyle = '#ffffff';
+        x.strokeStyle = ownBg && light ? '#c8c8c8' : '#ffffff';
         x.lineWidth = Math.max(1, mm(0.3));
         x.strokeRect(bx, cy - th / 2, tw, th);
         x.shadowColor = shadow;
@@ -646,6 +651,11 @@
     x.fillStyle = '#ffffff';
     roundRect(x, lx, ly, boxW, boxH, rowH * 0.3);
     x.fill();
+    if (ownBg && light) { // белая плашка на светлом фоне — с тонкой серой рамкой, чтобы была видна граница
+      x.strokeStyle = '#c8c8c8';
+      x.lineWidth = Math.max(1, mm(0.2));
+      x.stroke();
+    }
     x.fillStyle = '#000000';
     x.textAlign = 'left';
     x.textBaseline = 'middle';

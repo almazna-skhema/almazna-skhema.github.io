@@ -4,8 +4,8 @@
 
   const T = A.T; // перевод надписи на выбранный язык
 
-  const ASSET_VERSION = 35; // тот же номер, что в адресах скриптов в index.html
-  const VERSION = T('версия') + ' 35 · 06.12.2026';
+  const ASSET_VERSION = 36; // тот же номер, что в адресах скриптов в index.html
+  const VERSION = T('версия') + ' 36 · 11.12.2026';
   const $ = function (id) { return document.getElementById(id); };
   const defaultPal = A.parsePalette(A.DMC_RAW);
   let pal = defaultPal;      // действующая таблица цветов
@@ -23,9 +23,9 @@
     print: new Map(),                              // номер цвета → цвет клетки на схеме (#rrggbb)
     brush: { on: false, code: null, size: 1, tool: 'brush', under: false, fillMode: 'exact' }
   };
-  const SAVED = ['wCm', 'hCm', 'nColors', 'cleanup', 'smooth', 'urls', 'gram', 'minCount', 'stock', 'lines', 'autoLight', 'withPdf', 'withJpg', 'withLabels', 'reserve', 'symSize', 'insertStyle', 'withDocx', 'headColor', 'frameColor', 'frameWidth'];
+  const SAVED = ['wCm', 'hCm', 'nColors', 'cleanup', 'smooth', 'urls', 'gram', 'minCount', 'stock', 'lines', 'autoLight', 'withPdf', 'withJpg', 'withLabels', 'reserve', 'symSize', 'insertStyle', 'withDocx', 'headColor', 'frameColor', 'frameWidth', 'bgColor'];
   // что входит в проект (настройки одной картинки)
-  const PROJECT_FIELDS = ['wCm', 'hCm', 'cleanup', 'smooth', 'dither', 'brightness', 'contrast', 'saturation', 'article', 'title', 'urls', 'gram', 'minCount', 'lines', 'autoLight', 'reserve', 'symSize', 'insertStyle', 'headColor', 'frameColor', 'frameWidth'];
+  const PROJECT_FIELDS = ['wCm', 'hCm', 'cleanup', 'smooth', 'dither', 'brightness', 'contrast', 'saturation', 'article', 'title', 'urls', 'gram', 'minCount', 'lines', 'autoLight', 'reserve', 'symSize', 'insertStyle', 'headColor', 'frameColor', 'frameWidth', 'bgColor'];
   const DEFAULTS = { wCm: 40, hCm: 50, nColors: 26, cleanup: 1, smooth: 20, dither: 0, brightness: 0, contrast: 0, saturation: 0, gram: '0,0057', minCount: 0, lines: '0', autoLight: '0', reserve: 0 };
   const FILE_NAMES = { mosaic: T('Вид мозаики.png'), scheme: T('Схема для печати.png'), legend: T('Легенда.png'), layout: T('Макет.png'), insert: T('Вкладыш в набор.png') };
   const MAX_CM = 200; // самый большой холст по одной стороне
@@ -112,6 +112,7 @@
       reserve: readReserve(),
       insertStyle: $('insertStyle').value === 'table' ? 'table' : 'list',
       headColor: $('headColor').value,
+      bgColor: $('bgColor').value,
       frameColor: $('frameColor').value,
       frameMm: frameMm(),
       logos: state.logos.map(function (l) { return l.img; })
@@ -2423,7 +2424,7 @@
     $('nColors').addEventListener('input', function () { wantColors = +$('nColors').value; });
     normalizeInputs();
     syncOutputs();
-    lookShow = [A.colorChoice($('headColor')), A.colorChoice($('frameColor'))];
+    lookShow = [A.colorChoice($('headColor')), A.colorChoice($('frameColor')), A.colorChoice($('bgColor'))];
     state.p = params();
     updateStats();
 

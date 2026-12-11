@@ -11,7 +11,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <meta name="theme-color" content="#2f5bea">
-  <link rel="stylesheet" href="css/style.css?v=35">
+  <link rel="stylesheet" href="css/style.css?v=36">
 </head>
 <body class="compose">
   <svg class="sprite" aria-hidden="true">
@@ -89,6 +89,15 @@
         </label>
         <div class="look">
           <div class="look-row">
+            <span>Фон полей</span>
+            <div class="tones" data-color-for="bgColor" role="group" aria-label="Фон полей">
+              <button type="button" data-color="auto" title="Размытая картинка, как раньше">Картинка</button>
+              <button type="button" class="tone" data-color="#ffffff" title="Белый" aria-label="Белый"></button>
+              <input type="color" value="#f3eee4" title="Свой цвет" aria-label="Свой цвет">
+            </div>
+          </div>
+          <input type="hidden" id="bgColor" value="auto">
+          <div class="look-row">
             <span>Цвет надписей</span>
             <div class="tones" data-color-for="headColor" role="group" aria-label="Цвет надписей">
               <button type="button" data-color="auto" title="Как раньше: светлые буквы на тёмном фоне, тёмные на светлом">Авто</button>
@@ -117,7 +126,7 @@
               <option value="0.7">Толстая — 0,7 мм</option>
             </select>
           </label>
-          <p class="hint">Цвет букв в шапке листа (артикул, размер, название, сайты) и линии вокруг схемы. Если надпись теряется на фоне картинки, выберите белый или чёрный — или свой цвет кнопкой справа.</p>
+          <p class="hint">Фон полей вокруг схемы: размытая картинка или белый — для картинок на белом фоне. Цвет букв в шапке (артикул, размер, название, сайты) и линии вокруг схемы: «Авто» подбирает его к фону; если надпись теряется, выберите белый, чёрный или свой цвет кнопкой справа.</p>
         </div>
         <div class="card">
           <div class="card-info">
@@ -190,17 +199,17 @@
 
   <div class="tip" id="tip" role="tooltip" hidden></div>
 
-  <script src="js/i18n.js?v=35"></script>
-  <script src="js/palette-dmc.js?v=35"></script>
-  <script src="js/engine.js?v=35"></script>
-  <script src="js/files.js?v=35"></script>
-  <script src="js/render.js?v=35"></script>
-  <script src="js/png-edit.js?v=35"></script>
-  <script src="js/layout-scan.js?v=35"></script>
-  <script src="js/scheme-import.js?v=35"></script>
-  <script src="js/scheme-ocr.js?v=35"></script>
-  <script src="js/symbol-picker.js?v=35"></script>
-  <script src="js/compose-app.js?v=35"></script>
-  <script src="js/pwa.js?v=35"></script>
+  <script src="js/i18n.js?v=36"></script>
+  <script src="js/palette-dmc.js?v=36"></script>
+  <script src="js/engine.js?v=36"></script>
+  <script src="js/files.js?v=36"></script>
+  <script src="js/render.js?v=36"></script>
+  <script src="js/png-edit.js?v=36"></script>
+  <script src="js/layout-scan.js?v=36"></script>
+  <script src="js/scheme-import.js?v=36"></script>
+  <script src="js/scheme-ocr.js?v=36"></script>
+  <script src="js/symbol-picker.js?v=36"></script>
+  <script src="js/compose-app.js?v=36"></script>
+  <script src="js/pwa.js?v=36"></script>
 </body>
 </html>

@@ -6,8 +6,8 @@
   'use strict';
 
   const T = A.T, P = A.pngEdit, S = A.layoutScan, SI = A.schemeImport, OCR = A.schemeOcr;
-  const ASSET_VERSION = 35; // тот же номер, что в адресах скриптов в compose.html
-  const VERSION = T('версия') + ' 35 · 06.12.2026';
+  const ASSET_VERSION = 36; // тот же номер, что в адресах скриптов в compose.html
+  const VERSION = T('версия') + ' 36 · 11.12.2026';
   const $ = function (id) { return document.getElementById(id); };
   const MAX_PIXELS = 120e6, MAX_LOGOS = 4, LOGO_SIDE = 800, JPEG_MAX_PIXELS = 170e6;
   const PREVIEW_SIDE = 2400;
@@ -41,7 +41,7 @@
   function urls() { return $('urls').value.split('\n').map(function (s) { return s.trim(); }).filter(Boolean).slice(0, 3); }
 
   // оформление макета (цвет надписей, цвет и толщина рамки) — тоже общее с «Алмазной схемой»
-  const LOOK = ['headColor', 'frameColor', 'frameWidth'];
+  const LOOK = ['headColor', 'frameColor', 'frameWidth', 'bgColor'];
   function loadLook() {
     const o = readSettings();
     LOOK.forEach(function (id) { if (typeof o[id] === 'string' && o[id].length <= 20) $(id).value = o[id]; });
@@ -375,7 +375,7 @@
       article: $('article').value.trim(), title: $('title').value.trim(), urls: urls(),
       logos: state.logos.map(function (l) { return l.img; }), focusX: 0.5, focusY: 0.5,
       legendImages: sc.legend, light: true,
-      headColor: $('headColor').value, frameColor: $('frameColor').value, frameMm: frameMm()
+      headColor: $('headColor').value, frameColor: $('frameColor').value, frameMm: frameMm(), bgColor: $('bgColor').value
     };
   }
 
@@ -771,6 +771,7 @@
     loadLook();
     A.colorChoice($('headColor'));
     A.colorChoice($('frameColor'));
+    A.colorChoice($('bgColor'));
     LOOK.forEach(function (id) { $(id).addEventListener(id === 'frameWidth' ? 'change' : 'input', function () { saveLook(); schedule(); }); });
     ['drop', 'emptyPick'].forEach(function (id) { $(id).addEventListener('click', function () { $('file').click(); }); });
     $('file').addEventListener('change', function (e) { loadFiles(e.target.files); e.target.value = ''; });
