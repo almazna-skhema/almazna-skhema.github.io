@@ -6,10 +6,15 @@
   'use strict';
 
   const T = A.T, P = A.pngEdit, S = A.layoutScan, SI = A.schemeImport, OCR = A.schemeOcr;
-  const ASSET_VERSION = 37; // тот же номер, что в адресах скриптов в compose.html
-  const VERSION = T('версия') + ' 37 · 15.12.2026';
+  const ASSET_VERSION = 38; // тот же номер, что в адресах скриптов в compose.html
+  const VERSION = T('версия') + ' 38 · 15.12.2026';
   const $ = function (id) { return document.getElementById(id); };
-  const MAX_PIXELS = 120e6, MAX_LOGOS = 4, LOGO_SIDE = 800, JPEG_MAX_PIXELS = 170e6;
+  // схема держится в памяти точками (3 байта на точку) и картинкой (4 байта) — 100×100 см при 300 dpi (145 млн точек)
+  // занимает около 1 ГБ, при открытии и замене значков до 1,5 ГБ. deviceMemory (примерная память устройства в ГБ)
+  // сообщает только Chrome; на телефоне — как было.
+  const PHONE = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches), MEM = navigator.deviceMemory;
+  const MAX_PIXELS = PHONE ? 120e6 : typeof MEM === 'number' && MEM < 8 ? 150e6 : 200e6;
+  const MAX_LOGOS = 4, LOGO_SIDE = 800, JPEG_MAX_PIXELS = 170e6, MARGIN_MM = 50;
   const PREVIEW_SIDE = 2400;
   const state = { scheme: null, photo: null, photoName: '', logos: [], busy: false, zoom: 1, preview: null, timer: null, edits: new Map(), crops: [], order: [],
     tab: 'sheet', sel: -1, insert: null, overlay: null };
@@ -154,7 +159,8 @@
       const msg = {
         grid: T('Не удалось найти сетку схемы. Нужен файл «Схема для печати.png» из программы.'),
         legend: T('Сетку нашли, а строк легенды ни справа, ни под схемой — нет. Нужен файл «Схема для печати.png» из программы в полном размере, с легендой рядом со схемой или под ней.'),
-        big: T('Файл слишком большой для браузера.'),
+        big: e.width ? T('Файл слишком большой для браузера: ') + fmt(e.width) + ' × ' + fmt(e.height) + T(' точек, а здесь можно до ') +
+          Math.round(MAX_PIXELS / 1e6) + T(' млн точек.') + (PHONE ? T(' Откройте его на компьютере.') : '') : T('Файл слишком большой для браузера.'),
         broken: T('Файл повреждён или скачан не полностью. Скачайте его заново.')
       }[e.code] || T('Не удалось прочитать файл.');
       setStatus(msg, 'error');
@@ -169,14 +175,26 @@
     catch (e) { const err = new Error('broken'); err.code = 'broken'; throw err; }
   }
 
+  function tooBig(w, h) { return Object.assign(new Error('big'), { code: 'big', width: w, height: h }); }
+
   async function openScheme(file) {
     setStatus(T('Ищу сетку и легенду в схеме…'));
     await wait(30);
+    // размер PNG — из заголовка, ещё до того, как браузер развернёт огромную картинку в памяти
+    const head = new Uint8Array(await file.slice(0, 64).arrayBuffer());
+    if (P.isPng(head)) {
+      const w = ((head[16] << 24) | (head[17] << 16) | (head[18] << 8) | head[19]) >>> 0, h = ((head[20] << 24) | (head[21] << 16) | (head[22] << 8) | head[23]) >>> 0;
+      if (w * h > MAX_PIXELS) throw tooBig(w, h);
+    }
+    // прежняя схема больше не нужна — освобождаем память до того, как откроем новую (на большом макете это гигабайт)
+    if (state.scheme) { dropScheme(); clearView(); }
     const bmp = await bitmapOf(file);
     try {
-      if (bmp.width * bmp.height > MAX_PIXELS) throw Object.assign(new Error('big'), { code: 'big' });
+      if (bmp.width * bmp.height > MAX_PIXELS) throw tooBig(bmp.width, bmp.height);
       const dec = await P.fromBitmap(bmp, { onStep: function () { return wait(0); } });
-      const f = dec.frame, g = S.grayPlane(dec), grid = S.findGrid(g, f.width, f.height);
+      const f = dec.frame;
+      let g = S.grayPlane(dec);
+      const grid = S.findGrid(g, f.width, f.height);
       if (grid.cols < 4 || grid.rows < 4 || !(grid.pitch >= 8)) throw Object.assign(new Error('grid'), { code: 'grid' });
       const rows = SI.findLegend(g, f.width, f.height, grid);
       if (rows.length < 2) throw Object.assign(new Error('legend'), { code: 'legend' });
@@ -185,6 +203,7 @@
       await wait(20);
       const legendObj = { box: null, rows: rows.map(function (r) { return { x0: r.sq.x0, y0: r.sq.y0, x1: r.sq.x1, y1: r.sq.y1, rowX1: r.code.x1 }; }) };
       const cl = await S.classify(dec, g, f.width, grid, legendObj, function () { return wait(0); });
+      g = null; // оттенки серого больше не нужны
       // dpi файла (по умолчанию 300) — чтобы узнать шаг клетки в миллиметрах
       let dpi = 300;
       if (/\.png$/i.test(file.name) || file.type === 'image/png') dpi = P.dpiOf(new Uint8Array(await file.slice(0, 4096).arrayBuffer())) || 300;
@@ -194,17 +213,15 @@
       const box = { x0: Math.max(0, Math.round(grid.xs[0]) - half), y0: Math.max(0, Math.round(grid.ys[0]) - half),
         x1: Math.min(f.width - 1, Math.round(grid.xs[grid.cols]) + half), y1: Math.min(f.height - 1, Math.round(grid.ys[grid.rows]) + half) };
       const legend = rows.map(function (r) { return { sq: SI.crop(bmp, r.sq, 1), code: SI.crop(bmp, r.code, 1) }; });
-      const image = SI.crop(bmp, box, 0);
+      // картинку схемы собираем из точек позже (applyEdits), когда большая картинка файла уже закрыта
       const scheme = {
         name: file.name, cols: grid.cols, rows: grid.rows, pitchMm: pitchMm, dpi: dpi,
-        pristine: { image: image, legend: legend }, image: image, legend: legend, cells: SI.cellColors(dec, grid),
-        dec: dec, work: null, box: box, sqBoxes: rows.map(function (r) { return r.sq; }),
+        pristine: { image: null, legend: legend }, image: null, legend: legend, cells: SI.cellColors(dec, grid),
+        dec: dec, box: box, sqBoxes: rows.map(function (r) { return r.sq; }),
         scan: Object.assign({ grid: grid, legend: legendObj }, cl)
       };
-      if (state.scheme) dropScheme();
       state.scheme = scheme;
       state.edits = new Map();
-      applyEdits(); // контрастная сетка — сразу, если включена
       // подписи в списке: строка легенды (квадратик и номер) или пример клетки
       state.crops = cl.classes.map(function (c) {
         if (c.legend >= 0) return legendThumb(bmp, rows[c.legend]);
@@ -234,13 +251,27 @@
       dropThumb.textContent = '';
       dropThumb.style.backgroundImage = 'url("' + scheme.cells.toDataURL('image/png') + '")';
     } finally { bmp.close(); }
+    applyEdits(); // картинка схемы; контрастная сетка — сразу, если включена
   }
 
   function dropScheme() {
     const sc = state.scheme;
     release(sc.pristine.image); release(sc.cells);
     if (sc.image !== sc.pristine.image) release(sc.image);
+    sc.dec = null;
     state.scheme = null;
+  }
+
+  /* Схемы больше нет (открываем другую): убираем лист с экрана и шаги, которые к ней относятся. */
+  function clearView() {
+    const holder = $('holder');
+    holder.textContent = '';
+    holder.hidden = true;
+    $('empty').hidden = false;
+    release(state.preview); release(state.insert); release(state.overlay);
+    state.preview = state.insert = state.overlay = null;
+    state.crops = []; state.order = []; state.sel = -1; state.edits = new Map();
+    ['metaStep', 'symbolsStep', 'kitStep', 'fileInfo'].forEach(function (id) { $(id).hidden = true; });
   }
 
   /* Подпись строки для списка значков: кусок картинки высотой 34 точки. */
@@ -311,13 +342,14 @@
   /* Кусок плоскостей R, G, B → холст. */
   function planesCanvas(dec, r) {
     const f = dec.frame, W = f.width, c = f.comps, w = r.x1 - r.x0 + 1, h = r.y1 - r.y0 + 1, cv = A.makeCanvas(w, h), x = cv.getContext('2d');
-    for (let y0 = 0; y0 < h; y0 += 512) {
-      const bh = Math.min(512, h - y0), im = x.createImageData(w, bh), d = im.data;
+    const im = x.createImageData(w, Math.min(256, h)), d = im.data; // одна полоса на всю картинку — без мусора на сотни мегабайт
+    for (let y0 = 0; y0 < h; y0 += 256) {
+      const bh = Math.min(256, h - y0);
       for (let y = 0; y < bh; y++) {
         let p = (r.y0 + y0 + y) * W + r.x0, o = y * w * 4;
         for (let i = 0; i < w; i++, p++, o += 4) { d[o] = c[0].plane[p]; d[o + 1] = c[1].plane[p]; d[o + 2] = c[2].plane[p]; d[o + 3] = 255; }
       }
-      x.putImageData(im, 0, y0);
+      x.putImageData(im, 0, y0, 0, 0, w, bh);
     }
     return cv;
   }
@@ -326,19 +358,26 @@
   function applyEdits() {
     const sc = state.scheme;
     if (sc.image !== sc.pristine.image) { release(sc.image); sc.legend.forEach(function (r, i) { if (r.sq !== sc.pristine.legend[i].sq) release(r.sq); }); }
+    sc.image = null;
     const contrast = $('gridContrast').checked;
-    if (!state.edits.size && !contrast) { sc.image = sc.pristine.image; sc.legend = sc.pristine.legend; return; }
+    if (!state.edits.size && !contrast) {
+      if (!sc.pristine.image) sc.pristine.image = planesCanvas(sc.dec, sc.box);
+      sc.image = sc.pristine.image; sc.legend = sc.pristine.legend;
+      return;
+    }
+    // картинка без правок не нужна — соберём из точек снова, если правки уберут (на большой схеме это полгигабайта)
+    if (sc.pristine.image) { release(sc.pristine.image); sc.pristine.image = null; }
+    // правим копию исходных точек; после сборки картинки копия не хранится
     const f = sc.dec.frame;
-    if (!sc.work) sc.work = { frame: { width: f.width, height: f.height, hmax: 1, vmax: 1, comps: f.comps.map(function (c) { return Object.assign({}, c, { plane: new Uint8Array(c.plane.length) }); }) }, png: true, adobe: sc.dec.adobe };
-    sc.work.frame.comps.forEach(function (c, i) { c.plane.set(f.comps[i].plane); });
+    const work = { frame: { width: f.width, height: f.height, hmax: 1, vmax: 1, comps: f.comps.map(function (c) { return Object.assign({}, c, { plane: c.plane.slice() }); }) }, png: true, adobe: sc.dec.adobe };
     const edits = [];
     state.edits.forEach(function (sym, k) { edits.push({ k: k, symbol: sym }); });
-    if (contrast) S.recolorGrid(sc.work, sc.scan); // сетка: чёрная на светлых клетках, белая на тёмных
-    if (edits.length) S.applyEdits(sc.work, sc.scan, edits, A.symbolPicker.maskFor, { size: +$('size').value / 100, legend: true });
-    sc.image = planesCanvas(sc.work, sc.box);
+    if (contrast) S.recolorGrid(work, sc.scan); // сетка: чёрная на светлых клетках, белая на тёмных
+    if (edits.length) S.applyEdits(work, sc.scan, edits, A.symbolPicker.maskFor, { size: +$('size').value / 100, legend: true });
+    sc.image = planesCanvas(work, sc.box);
     sc.legend = sc.pristine.legend.map(function (r, i) {
       const b = sc.sqBoxes[i];
-      return { sq: planesCanvas(sc.work, { x0: Math.max(0, b.x0 - 1), y0: Math.max(0, b.y0 - 1), x1: Math.min(f.width - 1, b.x1 + 1), y1: Math.min(f.height - 1, b.y1 + 1) }), code: r.code };
+      return { sq: planesCanvas(work, { x0: Math.max(0, b.x0 - 1), y0: Math.max(0, b.y0 - 1), x1: Math.min(f.width - 1, b.x1 + 1), y1: Math.min(f.height - 1, b.y1 + 1) }), code: r.code };
     });
   }
 
@@ -668,7 +707,11 @@
     await wait(40);
     let cv = null;
     try {
-      const s = sheet(1);
+      // лист сразу в печатном размере: не крупнее 300 dpi и не больше JPEG_MAX_PIXELS точек (иначе огромный холст в памяти)
+      const sc = state.scheme, cell = sc.image.width / sc.cols, pxmm = cell / sc.pitchMm, m2 = 2 * Math.round(MARGIN_MM * pxmm);
+      const area1 = (sc.cols * cell + m2) * (sc.rows * cell + m2);
+      const kDpi = (300 / 25.4) / pxmm, kMax = Math.sqrt(JPEG_MAX_PIXELS / area1); // схема 300 dpi: kDpi ≈ 1 (шаг клетки дробный)
+      const s = sheet(Math.min(1, kDpi < 0.97 ? kDpi : 1, kMax < 1 ? kMax : 1));
       cv = s.canvas;
       const out = await jpegCmyk(cv, s.pxPerMm), name = fileName();
       const url = URL.createObjectURL(new Blob(out.parts, { type: 'image/jpeg' }));
