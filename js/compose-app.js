@@ -6,8 +6,8 @@
   'use strict';
 
   const T = A.T, P = A.pngEdit, S = A.layoutScan, SI = A.schemeImport, OCR = A.schemeOcr;
-  const ASSET_VERSION = 38; // тот же номер, что в адресах скриптов в compose.html
-  const VERSION = T('версия') + ' 38 · 15.12.2026';
+  const ASSET_VERSION = 39; // тот же номер, что в адресах скриптов в compose.html
+  const VERSION = T('версия') + ' 39 · 15.12.2026';
   const $ = function (id) { return document.getElementById(id); };
   // схема держится в памяти точками (3 байта на точку) и картинкой (4 байта) — 100×100 см при 300 dpi (145 млн точек)
   // занимает около 1 ГБ, при открытии и замене значков до 1,5 ГБ. deviceMemory (примерная память устройства в ГБ)

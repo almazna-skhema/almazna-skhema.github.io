@@ -3,8 +3,8 @@
 (function (A) {
   'use strict';
 
-  const T = A.T, J = A.jpegEdit, P = A.pngEdit, S = A.layoutScan;
-  const VERSION = T('версия') + ' 38 · 15.12.2026';
+  const T = A.T, J = A.jpegEdit, P = A.pngEdit, S = A.layoutScan, OCR = A.schemeOcr;
+  const VERSION = T('версия') + ' 39 · 15.12.2026';
   const $ = function (id) { return document.getElementById(id); };
   // больше браузер не удержит вместе со всеми расчётами; на телефоне и планшете памяти меньше.
   // JPEG при открытии читается сразу в точки, а при сохранении нужны все коэффициенты — около 2 байт на точку
@@ -17,7 +17,7 @@
   const PREVIEW_SIDE = 3200;
   const state = {
     bytes: null, name: '', scan: null, preview: null, base: null, k: 1, edits: new Map(), sel: -1, zoom: 1, busy: false,
-    order: [], crops: [], rev: 0, saved: true, png: false
+    order: [], crops: [], rev: 0, saved: true, png: false, kit: null
   };
 
   function clamp(v, lo, hi) { return Math.min(hi, Math.max(lo, v)); }
@@ -226,6 +226,7 @@
   function afterEdit() {
     changed();
     renderRows();
+    renderKit();
     repaintPreview();
     const n = state.edits.size;
     setStatus(n ? T('Заменено значков: ') + n + T('. Сохраните файл, когда всё готово.') : T('Выберите значок слева, чтобы заменить его.'));
@@ -263,12 +264,15 @@
       await wait(20);
       const cl = await S.classify(dec, g, f.width, grid, legend, function () { return wait(0); });
       const preview = buildPreview(dec);
+      if (legend) { setStatus(T('Читаю номера цветов в легенде…')); await wait(20); }
+      const kit = readKit(dec, grid, legend, cl, bytes, png);
       // дальше нужны только найденные клетки; сам файл перечитаем при сохранении
       f.comps.forEach(function (c) { c.plane = null; c.coefs = null; });
       dec.alpha = null;
       state.bytes = bytes; state.name = file.name; state.png = png;
       state.scan = Object.assign({ grid: grid, legend: legend, dec: { frame: f, adobe: dec.adobe } }, cl);
       state.preview = preview;
+      state.kit = kit;
       state.edits = new Map();
       state.saved = true;
       state.sel = -1;
@@ -286,7 +290,10 @@
       $('dropTitle').textContent = file.name;
       $('dropHint').textContent = T('нажмите, чтобы открыть другой макет');
       $('symbolsStep').hidden = false;
+      $('article').value = $('title').value = '';
+      $('kitStep').hidden = false;
       renderRows();
+      renderKit();
       setStatus(!legend ? T('Легенда не найдена — значки заменятся только в схеме.') :
         missing ? T('Значков без строки в легенде: ') + missing + T('. Они в конце списка — замените их, если нужно.') :
           cl.doubtful ? T('Найдено значков: ') + cl.classes.length + T('. Есть клетки, похожие сразу на два значка: ') + cl.doubtful + T('. Проверьте подсветкой.') :
@@ -325,6 +332,261 @@
     state.zoom = 1;
     applyZoom();
     repaintPreview(); // контрастная сетка, если включена
+  }
+
+  // ---------- вкладыш и этикетки ----------
+  // значки в легенде готовых макетов: цифры, латиница и русские буквы (похожие на латинские читаются латиницей)
+  const KIT_SYMBOLS = OCR ? OCR.SYMBOLS.concat('БГДЖЗИЙЛПУФЦЧШЩЬЫЭЮЯ'.split('')) : [];
+  const DMC = new Map(String(A.DMC_RAW || '').trim().split(/\s+/).map(function (p) { const q = p.split(':'); return [q[0].toLowerCase(), q[1]]; }));
+
+  /* dpi файла: PNG — pHYs, JPEG — JFIF или разрешение Photoshop. 0 — не указано. */
+  function dpiOf(dec, bytes, png) {
+    if (png) return P.dpiOf(bytes);
+    for (const sg of dec.segs || []) {
+      const m = sg[1], d = sg.subarray(4), str = function (o, n) { return String.fromCharCode.apply(null, d.subarray(o, o + n)); };
+      if (m === 0xe0 && str(0, 5) === 'JFIF\u0000' && d.length >= 12) {
+        const u = d[7], xd = (d[8] << 8) | d[9];
+        if (u === 1 && xd > 50) return xd;
+        if (u === 2 && xd > 20) return Math.round(xd * 2.54);
+      }
+      if (m === 0xed) { // Photoshop: ресурс 0x03ED, горизонтальное разрешение — число 16.16
+        for (let i = 0; i + 12 < d.length; i++) {
+          if (d[i] === 0x38 && d[i + 1] === 0x42 && d[i + 2] === 0x49 && d[i + 3] === 0x4d && d[i + 4] === 0x03 && d[i + 5] === 0xed) {
+            let o = i + 6;
+            const nl = d[o]; o += 1 + nl + ((nl + 1) % 2); // имя ресурса, выровнено до чётного
+            o += 4; // длина данных
+            const res = ((d[o] << 8) | d[o + 1]) + ((d[o + 2] << 8) | d[o + 3]) / 65536;
+            if (res > 50 && res < 5000) return Math.round(res);
+          }
+        }
+      }
+    }
+    return 0;
+  }
+
+  /* Кусок макета в RGB-холст (для чтения легенды и квадратиков). */
+  function regionCanvas(dec, r) {
+    const f = dec.frame, cs = f.comps, w = r.x1 - r.x0 + 1, h = r.y1 - r.y0 + 1, cv = A.makeCanvas(w, h), x = cv.getContext('2d');
+    const im = x.createImageData(w, h), d = im.data, v = new Array(cs.length);
+    for (let y = 0; y < h; y++) for (let xx = 0; xx < w; xx++) {
+      for (let i = 0; i < cs.length; i++) {
+        const c = cs[i];
+        v[i] = c.plane[Math.floor(((r.y0 + y) * c.v) / f.vmax) * c.pw + Math.floor(((r.x0 + xx) * c.h) / f.hmax)];
+      }
+      const rgb = toRgb(dec, v), o = (y * w + xx) * 4;
+      d[o] = rgb[0]; d[o + 1] = rgb[1]; d[o + 2] = rgb[2]; d[o + 3] = 255;
+    }
+    x.putImageData(im, 0, 0);
+    return cv;
+  }
+  function cropCanvas(src, r) {
+    const w = r.x1 - r.x0 + 1, h = r.y1 - r.y0 + 1, cv = A.makeCanvas(w, h);
+    cv.getContext('2d').drawImage(src, r.x0, r.y0, w, h, 0, 0, w, h);
+    return cv;
+  }
+
+  /* Номера и значки из легенды (их проверяет пользователь), квадратики легенды, размер холста. Читается,
+   * пока точки файла ещё в памяти. Значки без строки в легенде — пустая строка: номер впишет пользователь. */
+  function readKit(dec, grid, legend, cl, bytes, png) {
+    const dpi = dpiOf(dec, bytes, png), pitchMm = dpi ? (grid.pitch / dpi) * 25.4 : 2.5;
+    const kit = { pitchMm: pitchMm, wCm: Math.round((grid.cols * pitchMm) / 10), hCm: Math.round((grid.rows * pitchMm) / 10), items: [], sqCache: new Map() };
+    let ocr = [], squares = [], thumbs = [];
+    if (legend && OCR) {
+      try {
+        const rows = legend.rows, f = dec.frame;
+        const hs = rows.map(function (r) { return r.y1 - r.y0 + 1; }).sort(function (a, b) { return a - b; }), pad = Math.round(hs[hs.length >> 1] * 0.2);
+        const box = { x0: Math.max(0, Math.min.apply(null, rows.map(function (r) { return r.x0; })) - 4), y0: Math.max(0, Math.min.apply(null, rows.map(function (r) { return r.y0; })) - pad),
+          x1: Math.min(f.width - 1, Math.max.apply(null, rows.map(function (r) { return r.rowX1; }))), y1: Math.min(f.height - 1, Math.max.apply(null, rows.map(function (r) { return r.y1; })) + pad) };
+        const src = regionCanvas(dec, box), H = box.y1 - box.y0;
+        const loc = rows.map(function (r) {
+          return { sq: { x0: r.x0 - box.x0, y0: r.y0 - box.y0, x1: r.x1 - box.x0, y1: r.y1 - box.y0 },
+            code: { x0: r.x1 + 3 - box.x0, y0: Math.max(0, r.y0 - pad - box.y0), x1: r.rowX1 - box.x0, y1: Math.min(H, r.y1 + pad - box.y0) } };
+        });
+        ocr = OCR.read(src, loc, { symbols: KIT_SYMBOLS, strict: true });
+        squares = loc.map(function (l) {
+          const r = { x0: Math.max(0, l.sq.x0 - 1), y0: Math.max(0, l.sq.y0 - 1), x1: Math.min(src.width - 1, l.sq.x1 + 1), y1: Math.min(H, l.sq.y1 + 1) };
+          const cv = cropCanvas(src, r);
+          cv.ox = box.x0 + r.x0; cv.oy = box.y0 + r.y0; // где квадратик стоит в файле
+          return cv;
+        });
+        // строка легенды в полном разрешении — сверять прочитанное (в превью мелкие значки сливаются)
+        thumbs = loc.map(function (l) {
+          const h = l.sq.y1 - l.sq.y0 + 1, r = { x0: Math.max(0, l.sq.x0 - 2), y0: Math.max(0, l.sq.y0 - 2), x1: Math.min(src.width - 1, l.code.x1, l.sq.x0 + Math.round(h * 4.2)), y1: Math.min(H, l.sq.y1 + 2) };
+          const TH = 68, k = TH / (r.y1 - r.y0 + 1), cv = A.makeCanvas(Math.max(1, Math.round((r.x1 - r.x0 + 1) * k)), TH), x = cv.getContext('2d');
+          x.imageSmoothingEnabled = true;
+          x.imageSmoothingQuality = 'high';
+          x.drawImage(src, r.x0, r.y0, r.x1 - r.x0 + 1, r.y1 - r.y0 + 1, 0, 0, cv.width, TH);
+          const img = new Image();
+          img.src = cv.toDataURL('image/png');
+          img.alt = '';
+          cv.width = cv.height = 0;
+          return img;
+        });
+        src.width = src.height = 0;
+      } catch (e) { console.error(e); ocr = []; squares = []; thumbs = []; }
+    }
+    cl.classes.forEach(function (c, k) {
+      const o = c.legend >= 0 ? ocr[c.legend] : null, rgb = toRgb(dec, c.bg);
+      kit.items.push({ k: k, code: o ? o.code : '', sure: !!(o && o.sure), symbol: o ? o.symbol : '', symSure: !!(o && o.symSure),
+        sq: o ? squares[c.legend] : null, thumb: o ? thumbs[c.legend] : null, rgb: rgb.map(Math.round) });
+    });
+    // в порядке легенды, значки без строки — в конце (как в списке значков)
+    kit.items.sort(function (a, b) {
+      const la = cl.classes[a.k].legend, lb = cl.classes[b.k].legend;
+      return (la < 0 ? 1e6 + a.k : la) - (lb < 0 ? 1e6 + b.k : lb);
+    });
+    return kit;
+  }
+
+  function renderKit() {
+    const list = $('kitRows'), kit = state.kit;
+    list.textContent = '';
+    if (!kit || !state.scan) return;
+    kit.items.forEach(function (it) {
+      const li = el('li'), th = el('span', 'row-thumb');
+      const img = it.thumb || state.crops[it.k];
+      if (img) th.appendChild(img.cloneNode());
+      li.appendChild(th);
+      const code = el('input', it.sure ? '' : 'unsure');
+      code.type = 'text';
+      code.maxLength = 8;
+      code.value = it.code;
+      code.title = T('Номер цвета DMC');
+      code.setAttribute('aria-label', code.title);
+      code.addEventListener('input', function () { it.code = code.value.trim(); it.sure = true; code.className = ''; });
+      li.appendChild(code);
+      const fixed = state.edits.get(it.k);
+      if (fixed) {
+        const f = el('span', 'sym fixed', fixed.replace(/︎/g, ''));
+        f.title = T('Новый значок');
+        li.appendChild(f);
+      } else {
+        const sym = el('input', 'sym' + (it.symSure ? '' : ' unsure'));
+        sym.type = 'text';
+        sym.maxLength = 2;
+        sym.value = it.symbol;
+        sym.title = T('Значок на схеме');
+        sym.setAttribute('aria-label', sym.title);
+        sym.addEventListener('input', function () { it.symbol = sym.value.trim(); it.symSure = true; sym.className = 'sym'; });
+        li.appendChild(sym);
+      }
+      list.appendChild(li);
+    });
+    $('insertSave').disabled = $('labelsSave').disabled = !kit.items.length;
+  }
+
+  /* Прочитанные значки: значок → позначка (их не стоит давать другому цвету). */
+  function usedSymbols() {
+    const m = new Map();
+    if (state.kit) state.kit.items.forEach(function (it) { if (it.symbol) m.set(it.symbol, it.k); });
+    return m;
+  }
+
+  function hex2(v) { v = clamp(Math.round(v), 0, 255); return (v < 16 ? '0' : '') + v.toString(16); }
+
+  /* Цвета для вкладыша: номер, значок (новый или прочитанный), число страз, цвет (по таблице DMC, иначе из файла). */
+  function kitColors() {
+    const cls = state.scan.classes;
+    return state.kit.items.map(function (it) {
+      const dmc = DMC.get(String(it.code || '').toLowerCase());
+      let r = it.rgb[0], g = it.rgb[1], b = it.rgb[2];
+      if (dmc) { const n = parseInt(dmc.replace('#', ''), 16); r = n >> 16; g = (n >> 8) & 255; b = n & 255; }
+      const sym = state.edits.get(it.k);
+      return { k: it.k, code: it.code || '?', symbol: sym || it.symbol || '?', count: cls[it.k].count, r: r, g: g, b: b,
+        hex: '#' + hex2(r) + hex2(g) + hex2(b), dark: 0.299 * r + 0.587 * g + 0.114 * b < 128, symImage: sym ? editedSquare(it, sym) : it.sq };
+    });
+  }
+
+  /* Квадратик легенды с новым значком — нарисован так же, как при сохранении макета (фон и краска значка из файла). */
+  function editedSquare(it, sym) {
+    const sc = state.scan, li = sc.classes[it.k].legend, lf = sc.legendFeats && sc.legendFeats[li];
+    if (!it.sq || li < 0 || !lf) return null;
+    const size = +$('size').value / 100, key = it.k + '|' + sym + '|' + size;
+    if (state.kit.sqCache.has(key)) return state.kit.sqCache.get(key);
+    const r = sc.legend.rows[li], inset = Math.max(2, Math.round((r.x1 - r.x0) * 0.14));
+    const bx = r.x0 + inset - it.sq.ox, by = r.y0 + inset - it.sq.oy, w = r.x1 - r.x0 + 1 - 2 * inset, h = r.y1 - r.y0 + 1 - 2 * inset;
+    if (bx < 0 || by < 0 || w < 2 || h < 2 || bx + w > it.sq.width || by + h > it.sq.height) return null;
+    const cv = A.makeCanvas(it.sq.width, it.sq.height), x = cv.getContext('2d', { willReadFrequently: true });
+    x.drawImage(it.sq, 0, 0);
+    const m = maskFor(w, h, sym, Math.min((r.x1 - r.x0 + 1) * size, Math.min(w, h) - 2) / Math.max(w, h));
+    const bg = toRgb(sc.dec, lf.bg), ink = toRgb(sc.dec, lf.ink), im = x.getImageData(bx, by, w, h), d = im.data;
+    for (let p = 0; p < m.length; p++) for (let i = 0; i < 3; i++) d[p * 4 + i] = Math.round(bg[i] + m[p] * (ink[i] - bg[i]));
+    x.putImageData(im, bx, by);
+    state.kit.sqCache.set(key, cv);
+    return cv;
+  }
+
+  /* Миниатюра для вкладыша: клетка — точка своего цвета. */
+  function cellsCanvas(colors) {
+    const g = state.scan.grid, cv = A.makeCanvas(g.cols, g.rows), x = cv.getContext('2d'), im = x.createImageData(g.cols, g.rows), d = im.data;
+    const byK = new Map(colors.map(function (c) { return [c.k, c]; }));
+    state.scan.cells.forEach(function (k, i) {
+      const c = byK.get(k), o = i * 4;
+      d[o] = c ? c.r : 255; d[o + 1] = c ? c.g : 255; d[o + 2] = c ? c.b : 255; d[o + 3] = 255;
+    });
+    x.putImageData(im, 0, 0);
+    return cv;
+  }
+
+  function readSettings() {
+    try { const o = JSON.parse(localStorage.getItem('almaz-settings') || 'null'); return o && typeof o === 'object' ? o : {}; } catch (e) { return {}; }
+  }
+
+  function baseName() {
+    const clean = function (s) { return String(s || '').replace(/[\u0000-\u001f\\/:*?"<>|]+/g, ' ').replace(/^[\s.]+/, '').trim().slice(0, 80); };
+    return clean([$('article').value.trim(), $('title').value.trim()].filter(Boolean).join(' ')) || clean(state.name.replace(/\.[^.]+$/, ''));
+  }
+
+  function download(parts, name, type) {
+    const url = URL.createObjectURL(new Blob(parts, { type: type }));
+    const a = document.createElement('a');
+    a.href = url; a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function () { URL.revokeObjectURL(url); }, 60000);
+  }
+
+  function unsureCount() {
+    return state.kit.items.filter(function (it) { return !it.sure || (!it.symSure && !state.edits.has(it.k)); }).length;
+  }
+
+  async function saveInsert() {
+    if (!state.kit || state.busy) return;
+    state.busy = true;
+    let cv = null, cells = null;
+    try {
+      const colors = kitColors(), g = state.scan.grid, st = readSettings();
+      cells = cellsCanvas(colors);
+      const meta = { article: $('article').value.trim(), title: $('title').value.trim(), wCm: state.kit.wCm, hCm: state.kit.hCm, focusX: 0.5, focusY: 0.5,
+        insertStyle: st.insertStyle === 'table' ? 'table' : 'list' }; // как выбрано в «Алмазной схеме»
+      cv = A.renderInsert({ cols: g.cols, rows: g.rows, colors: colors }, meta, cells, 1);
+      const blob = await new Promise(function (resolve) { cv.toBlob(resolve, 'image/png'); });
+      if (!blob) throw new Error('png');
+      const bytes = A.pngSetDpi(new Uint8Array(await blob.arrayBuffer()), A.INSERT_PX_PER_MM);
+      const name = T('Вкладыш') + ' ' + baseName() + '.png';
+      download([bytes], name, 'image/png');
+      const u = unsureCount();
+      setStatus(T('Сохранено: ') + name + (u ? ' · ' + T('проверьте строки, выделенные жёлтым: ') + u : ''), u ? '' : 'ok');
+    } catch (e) {
+      console.error(e);
+      setStatus(T('Не получилось сохранить: браузеру не хватило памяти. Попробуйте на компьютере.'), 'error');
+    } finally {
+      if (cv) cv.width = cv.height = 0;
+      if (cells) cells.width = cells.height = 0;
+      state.busy = false;
+    }
+  }
+
+  function saveLabels() {
+    if (!state.kit || state.busy) return;
+    const st = readSettings(), reserve = clamp(parseInt(st.reserve, 10) || 0, 0, 50), k = 1 + reserve / 100;
+    const parts = A.labelsDocx({
+      article: $('article').value.trim(), title: $('title').value.trim(), unit: T('шт'),
+      rows: kitColors().map(function (c) { return { symbol: c.symbol, code: c.code, count: Math.ceil(c.count * k) }; })
+    });
+    const name = T('Этикетки') + ' ' + baseName() + '.docx';
+    download(parts, name, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+    const u = unsureCount();
+    setStatus(T('Сохранено: ') + name + (reserve ? ' · ' + T('с запасом ') + reserve + '%' : '') + (u ? ' · ' + T('проверьте строки, выделенные жёлтым: ') + u : ''), u ? '' : 'ok');
   }
 
   // ---------- сохранение ----------
@@ -480,7 +742,9 @@
     $('gridContrast').addEventListener('change', function () { if (!state.scan) return; changed(); renderRows(); queueRepaint(); });
     $('resetAll').addEventListener('click', function () { state.edits.clear(); afterEdit(); });
     $('save').addEventListener('click', save);
-    A.symbolPicker.init(function () { return { scan: state.scan, edits: state.edits, crops: state.crops, size: +$('size').value / 100 }; },
+    $('insertSave').addEventListener('click', saveInsert);
+    $('labelsSave').addEventListener('click', saveLabels);
+    A.symbolPicker.init(function () { return { scan: state.scan, edits: state.edits, crops: state.crops, size: +$('size').value / 100, used: usedSymbols() }; },
       function (k, sym) { if (sym) state.edits.set(k, sym); else state.edits.delete(k); afterEdit(); });
     $('panelToggle').addEventListener('click', function () {
       const hidden = document.body.classList.toggle('hide-panel');

@@ -146,8 +146,11 @@
     return t;
   }
 
-  /* rows: [{ sq, code }] (схема программы); src — картинка схемы. → [{ code, symbol, sure }]. */
-  function read(src, rows) {
+  /* rows: [{ sq, code }] (схема программы); src — картинка схемы. → [{ code, symbol, sure }].
+   * opt.symbols — свой набор значков (в готовых макетах бывают и русские буквы).
+   * opt.strict — шрифт значков неизвестен: значок уверенный, только если его одинаково читают и другие шрифты. */
+  function read(src, rows, opt) {
+    const SYMS = (opt && opt.symbols) || SYMBOLS;
     const codes = new Set(String(A.DMC_RAW || '').trim().split(/\s+/).map(function (p) { return p.split(':')[0]; }));
     const words = Array.from(codes).filter(function (c) { return !/^\d+$/.test(c); });
     const codeGlyphs = rows.map(function (r) { return glyphsOfCode(src, r.code); });
@@ -162,13 +165,20 @@
       });
     });
     let sfont = font, sbold = bold, ss = Infinity;
+    const cfgs = [];
     FONTS.forEach(function (f) {
       [false, true].forEach(function (b) {
         let s = 0;
-        symGlyphs.forEach(function (g) { if (g) s += best(g, SYMBOLS, f, b).d; });
+        symGlyphs.forEach(function (g) { if (g) s += best(g, SYMS, f, b).d; });
+        cfgs.push({ f: f, b: b, s: s });
         if (s < ss) { ss = s; sfont = f; sbold = b; }
       });
     });
+    // следующие по качеству шрифты (недостающий шрифт подменяется другим — такие повторы пропускаем)
+    cfgs.sort(function (p, q) { return p.s - q.s; });
+    const alt = [];
+    cfgs.forEach(function (c) { if (alt.length < 4 && !alt.some(function (a) { return Math.abs(a.s - c.s) < 1e-9; })) alt.push(c); });
+    alt.shift();
     return rows.map(function (r, i) {
       const gs = codeGlyphs[i];
       let code = '', sure = gs.length > 0;
@@ -183,10 +193,12 @@
         if (bw && bd < dOwn * 0.75) { code = bw; sure = bd < dOwn * 0.5; }
       }
       const sg = symGlyphs[i];
-      const sm = sg ? best(sg, SYMBOLS, sfont, sbold) : { ch: '', margin: 0 };
-      return { code: code, symbol: sm.ch, sure: sure, symSure: !!sg && sm.margin > 0.008 };
+      const sm = sg ? best(sg, SYMS, sfont, sbold) : { ch: '', margin: 0 };
+      let symSure = !!sg && sm.margin > 0.008;
+      if (symSure && opt && opt.strict) symSure = alt.every(function (c) { return best(sg, SYMS, c.f, c.b).ch === sm.ch; });
+      return { code: code, symbol: sm.ch, sure: sure, symSure: symSure };
     });
   }
 
-  A.schemeOcr = { read: read };
+  A.schemeOcr = { read: read, SYMBOLS: SYMBOLS };
 })(window.ALMAZ = window.ALMAZ || {});

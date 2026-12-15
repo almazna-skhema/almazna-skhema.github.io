@@ -6,8 +6,8 @@
 
   const T = A.T, CL = A.collage, TX = A.canvasText;
   const FX = function () { return A.canvasFx; }; // модуль эффектов может не загрузиться — тогда без эффектов
-  const ASSET_VERSION = 38; // тот же номер, что в адресах скриптов в canvas.html
-  const VERSION = T('версия') + ' 38 · 15.12.2026';
+  const ASSET_VERSION = 39; // тот же номер, что в адресах скриптов в canvas.html
+  const VERSION = T('версия') + ' 39 · 15.12.2026';
   const $ = function (id) { return document.getElementById(id); };
   // телефоны и планшеты не держат большие холсты в памяти — там пределы скромнее
   const COARSE = !!window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
