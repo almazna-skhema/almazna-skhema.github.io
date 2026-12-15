@@ -34,7 +34,7 @@
     if (typeAt(bytes, 8) !== 'IHDR') throw fail('broken');
     const width = u32(bytes, 16), height = u32(bytes, 20);
     if (!width || !height) throw fail('broken');
-    if (opt && opt.maxPixels && width * height > opt.maxPixels) throw fail('big');
+    if (opt && opt.maxPixels && width * height > opt.maxPixels) throw Object.assign(fail('big'), { width: width, height: height });
     let bmp;
     try {
       bmp = await createImageBitmap(new Blob([bytes], { type: 'image/png' }), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });

@@ -4,11 +4,16 @@
   'use strict';
 
   const T = A.T, J = A.jpegEdit, P = A.pngEdit, S = A.layoutScan;
-  const VERSION = T('версия') + ' 36 · 11.12.2026';
+  const VERSION = T('версия') + ' 37 · 15.12.2026';
   const $ = function (id) { return document.getElementById(id); };
-  // больше браузер не удержит вместе со всеми расчётами; на телефоне и планшете памяти меньше
+  // больше браузер не удержит вместе со всеми расчётами; на телефоне и планшете памяти меньше.
+  // JPEG при открытии читается сразу в точки, а при сохранении нужны все коэффициенты — около 2 байт на точку
+  // каждой составляющей: лист 110×160 см при 300 dpi (245 млн точек) — около 1,5 ГБ. deviceMemory (примерная память
+  // устройства в ГБ) сообщает только Chrome; PNG раскрывается браузером целиком, для него прежний предел.
   const PHONE = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
-  const MAX_PIXELS = PHONE ? 60e6 : 120e6;
+  const MEM = navigator.deviceMemory;
+  const MAX_JPEG = PHONE ? 60e6 : typeof MEM === 'number' && MEM < 8 ? 150e6 : 260e6;
+  const MAX_PNG = PHONE ? 60e6 : 120e6;
   const PREVIEW_SIDE = 3200;
   const state = {
     bytes: null, name: '', scan: null, preview: null, base: null, k: 1, edits: new Map(), sel: -1, zoom: 1, busy: false,
@@ -235,11 +240,15 @@
     $('save').disabled = true;
     setStatus(T('Читаю макет…'));
     await wait(30);
+    let isPng = false;
     try {
-      const bytes = new Uint8Array(await file.arrayBuffer()), png = P.isPng(bytes);
-      // PNG читаем сразу в точки; JPEG — до коэффициентов, потом в точки
-      const dec = png ? await P.decode(bytes, { maxPixels: MAX_PIXELS, onStep: function () { return wait(0); } }) : J.decode(bytes, { maxPixels: MAX_PIXELS }), f = dec.frame;
-      if (!png) await J.toPlanes(dec, function () { return wait(0); }, true);
+      const bytes = new Uint8Array(await file.arrayBuffer()), png = isPng = P.isPng(bytes);
+      // сразу в точки; коэффициенты JPEG тут не нужны — при сохранении файл читается заново
+      const step = function (part) {
+        if (part !== undefined) setStatus(T('Читаю макет…') + ' ' + Math.round(part * 100) + ' %');
+        return wait(0);
+      };
+      const dec = png ? await P.decode(bytes, { maxPixels: MAX_PNG, onStep: step }) : await J.decode(bytes, { maxPixels: MAX_JPEG, planes: true, onStep: step }), f = dec.frame;
       setStatus(T('Ищу сетку и легенду…'));
       await wait(20);
       const g = S.grayPlane(dec), grid = S.findGrid(g, f.width, f.height);
@@ -286,7 +295,8 @@
       console.error(e);
       const msg = {
         progressive: T('Этот JPG сохранён как «прогрессивный» — такие пока не поддерживаются. Пересохраните его как обычный JPG.'),
-        big: T('Макет слишком большой для браузера.'),
+        big: e.width ? T('Макет слишком большой для браузера: ') + fmt(e.width) + ' × ' + fmt(e.height) + T(' точек, а здесь можно до ') +
+          Math.round((isPng ? MAX_PNG : MAX_JPEG) / 1e6) + T(' млн точек.') + (PHONE ? T(' Откройте его на компьютере.') : '') : T('Макет слишком большой для браузера.'),
         grid: T('Не удалось найти сетку схемы. Это точно готовый макет для печати?'),
         notjpeg: T('Это не JPG и не PNG.'),
         notpng: T('Это не JPG и не PNG.'),
@@ -329,8 +339,11 @@
     const edits = [], opt = { size: +$('size').value / 100, legend: $('inLegend').checked };
     state.edits.forEach(function (sym, k) { edits.push({ k: k, symbol: sym }); });
     try {
-      const sc = state.scan, png = state.png, step = function () { return wait(0); };
-      const dec = png ? await P.decode(state.bytes, { onStep: step }) : J.decode(state.bytes);
+      const sc = state.scan, png = state.png, step = function (part) {
+        if (part !== undefined) setStatus(T('Меняю значки в файле…') + ' ' + Math.round(part * 100) + ' %');
+        return wait(0);
+      };
+      const dec = png ? await P.decode(state.bytes, { onStep: step }) : await J.decode(state.bytes, { onStep: step });
       const scan = { grid: sc.grid, legend: sc.legend, classes: sc.classes, cells: sc.cells, cellBg: sc.cellBg, legendFeats: sc.legendFeats };
       if (contrast) S.recolorGrid(dec, scan); // сетка: чёрная на светлых клетках, белая на тёмных
       const r = edits.length ? S.applyEdits(dec, scan, edits, maskFor, opt) : { cells: 0 };
@@ -342,7 +355,7 @@
       document.body.appendChild(a); a.click(); a.remove();
       setTimeout(function () { URL.revokeObjectURL(url); }, 60000);
       state.saved = state.rev === rev;
-      setStatus(T('Сохранено: ') + state.name + (contrast ? T('. Сетка перекрашена') + (r.cells ? T(', перерисовано клеток: ') + fmt(r.cells) : '') + T('; цвета и значки клеток не менялись.') : T('. Перерисовано клеток: ') + fmt(r.cells) + T(', остальной файл не изменился.')), 'ok');
+      setStatus(T('Сохранено: ') + state.name + (contrast ? T('. Сетка перекрашена') + (r.cells ? T(', перерисовано клеток: ') + fmt(r.cells) + '.' : T('; цвета и значки клеток не менялись.')) : T('. Перерисовано клеток: ') + fmt(r.cells) + T(', остальной файл не изменился.')), 'ok');
     } catch (e) {
       console.error(e);
       setStatus(T('Не получилось сохранить: браузеру не хватило памяти.'), 'error');

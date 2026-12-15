@@ -35,9 +35,12 @@
   }
 
   /* Разбирает JPEG до коэффициентов. Возвращает описание кадра, таблицы и служебные блоки. */
-  /* opt.maxPixels — отказать сразу, ещё до выделения памяти под огромный файл. */
-  function decode(data, opt) {
-    const maxPixels = (opt && opt.maxPixels) || Infinity;
+  /* opt.maxPixels — отказать сразу, ещё до выделения памяти под огромный файл.
+   * opt.planes — сразу в точки (c.plane, ширина строки c.pw), без коэффициентов: на большом макете памяти
+   * нужно в 2–3 раза меньше; такой разбор годится для просмотра, но не для записи файла обратно.
+   * opt.onStep(доля прочитанного) — пауза для экрана во время долгого разбора. */
+  async function decode(data, opt) {
+    const maxPixels = (opt && opt.maxPixels) || Infinity, planes = !!(opt && opt.planes), onStep = opt && opt.onStep;
     if (data[0] !== 0xff || data[1] !== 0xd8) throw fail('notjpeg');
     const segs = [], qt = [], dcT = [], acT = [];
     let frame = null, restart = 0, adobe = null, pos = 2;
@@ -73,7 +76,7 @@
         if (seg[0] !== 8) throw fail('bits');
         const height = u16(pos + 3), width = u16(pos + 5), n = seg[5], comps = [];
         if (!width || !height) throw fail('size');
-        if (width * height > maxPixels) throw fail('big');
+        if (width * height > maxPixels) throw Object.assign(fail('big'), { width: width, height: height });
         let hmax = 1, vmax = 1;
         for (let i = 0; i < n; i++) {
           const c = { id: seg[6 + i * 3], h: seg[7 + i * 3] >> 4, v: seg[7 + i * 3] & 15, tq: seg[8 + i * 3] };
@@ -84,7 +87,8 @@
         comps.forEach(function (c) {
           c.w = Math.ceil((width * c.h) / hmax); c.hgt = Math.ceil((height * c.v) / vmax); // размер в своих точках
           c.bpl = mcusX * c.h; c.bpc = mcusY * c.v;                                     // блоков с запасом под MCU
-          c.coefs = new Int16Array(c.bpl * c.bpc * 64);
+          if (planes) { c.pw = c.bpl * 8; c.plane = new Uint8Array(c.pw * c.bpc * 8); c.blk = new Int16Array(64); }
+          else c.coefs = new Int16Array(c.bpl * c.bpc * 64);
         });
         frame = { width: width, height: height, comps: comps, hmax: hmax, vmax: vmax, mcusX: mcusX, mcusY: mcusY };
       } else if (m >= 0xc2 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) {
@@ -99,20 +103,22 @@
           if (!c) throw fail('broken');
           c.dc = dcT[seg[2 + i * 2] >> 4]; c.ac = acT[seg[2 + i * 2] & 15];
           if (!c.dc || !c.ac) throw fail('broken');
+          if (planes && !(c.q = qt[c.tq])) throw fail('broken'); // точки считаем сразу — таблица квантования нужна уже здесь
           sc.push(c);
         }
-        pos = decodeScan(data, pos + len, frame, sc, restart);
+        pos = await decodeScan(data, pos + len, frame, sc, restart, onStep);
         continue;
       }
       pos += len;
     }
     if (!frame) throw fail('broken');
-    frame.comps.forEach(function (c) { if (!qt[c.tq]) throw fail('broken'); c.q = qt[c.tq]; });
+    frame.comps.forEach(function (c) { if (!qt[c.tq]) throw fail('broken'); c.q = qt[c.tq]; c.blk = null; });
     return { frame: frame, qt: qt, segs: segs, adobe: adobe };
   }
 
-  function decodeScan(data, start, frame, sc, restart) {
-    let p = start, buf = 0, cnt = 0, marker = false;
+  async function decodeScan(data, start, frame, sc, restart, onStep) {
+    let p = start, buf = 0, cnt = 0, marker = false, last = Date.now();
+    const px = new Uint8Array(64);
     function fill() {
       while (cnt <= 24) {
         let b = 0;
@@ -145,16 +151,22 @@
       return v < (1 << (s - 1)) ? v - (1 << s) + 1 : v;
     }
     function block(c, off) {
-      const co = c.coefs, s = huff(c.dc);
+      const direct = c.blk, co = direct || c.coefs, o = direct ? 0 : off, s = huff(c.dc);
+      if (direct) co.fill(0);
       c.pred += s ? extend(s) : 0;
-      co[off] = c.pred;
+      co[o] = c.pred;
       for (let k = 1; k < 64;) {
         const rs = huff(c.ac), r = rs >> 4, s2 = rs & 15;
         if (!s2) { if (r === 15) { k += 16; continue; } break; }
         k += r;
         if (k > 63) throw fail('broken');
-        co[off + ZZ[k]] = extend(s2);
+        co[o + ZZ[k]] = extend(s2);
         k++;
+      }
+      if (direct) { // сразу в точки: блок → 8×8 точек плоскости
+        idctBlock(co, 0, c.q, px);
+        const b = off >> 6, bx = b % c.bpl, by = (b - bx) / c.bpl, W = c.pw;
+        for (let y = 0; y < 8; y++) c.plane.set(px.subarray(y * 8, y * 8 + 8), (by * 8 + y) * W + bx * 8);
       }
     }
     sc.forEach(function (c) { c.pred = 0; });
@@ -181,6 +193,7 @@
         sc.forEach(function (c) { c.pred = 0; });
       }
       run(i);
+      if (onStep && (i & 1023) === 1023 && Date.now() - last > 150) { await onStep(Math.min(1, p / data.length)); last = Date.now(); }
     }
     while (p < data.length - 1 && !(data[p] === 0xff && data[p + 1] !== 0 && !(data[p + 1] >= 0xd0 && data[p + 1] <= 0xd7))) p++;
     return p;
