@@ -4,7 +4,7 @@
   'use strict';
 
   const T = A.T, J = A.jpegEdit, P = A.pngEdit, S = A.layoutScan, OCR = A.schemeOcr;
-  const VERSION = T('версия') + ' 39 · 15.12.2026';
+  const VERSION = T('версия') + ' 40 · 16.12.2026';
   const $ = function (id) { return document.getElementById(id); };
   // больше браузер не удержит вместе со всеми расчётами; на телефоне и планшете памяти меньше.
   // JPEG при открытии читается сразу в точки, а при сохранении нужны все коэффициенты — около 2 байт на точку
@@ -339,30 +339,8 @@
   const KIT_SYMBOLS = OCR ? OCR.SYMBOLS.concat('БГДЖЗИЙЛПУФЦЧШЩЬЫЭЮЯ'.split('')) : [];
   const DMC = new Map(String(A.DMC_RAW || '').trim().split(/\s+/).map(function (p) { const q = p.split(':'); return [q[0].toLowerCase(), q[1]]; }));
 
-  /* dpi файла: PNG — pHYs, JPEG — JFIF или разрешение Photoshop. 0 — не указано. */
-  function dpiOf(dec, bytes, png) {
-    if (png) return P.dpiOf(bytes);
-    for (const sg of dec.segs || []) {
-      const m = sg[1], d = sg.subarray(4), str = function (o, n) { return String.fromCharCode.apply(null, d.subarray(o, o + n)); };
-      if (m === 0xe0 && str(0, 5) === 'JFIF\u0000' && d.length >= 12) {
-        const u = d[7], xd = (d[8] << 8) | d[9];
-        if (u === 1 && xd > 50) return xd;
-        if (u === 2 && xd > 20) return Math.round(xd * 2.54);
-      }
-      if (m === 0xed) { // Photoshop: ресурс 0x03ED, горизонтальное разрешение — число 16.16
-        for (let i = 0; i + 12 < d.length; i++) {
-          if (d[i] === 0x38 && d[i + 1] === 0x42 && d[i + 2] === 0x49 && d[i + 3] === 0x4d && d[i + 4] === 0x03 && d[i + 5] === 0xed) {
-            let o = i + 6;
-            const nl = d[o]; o += 1 + nl + ((nl + 1) % 2); // имя ресурса, выровнено до чётного
-            o += 4; // длина данных
-            const res = ((d[o] << 8) | d[o + 1]) + ((d[o + 2] << 8) | d[o + 3]) / 65536;
-            if (res > 50 && res < 5000) return Math.round(res);
-          }
-        }
-      }
-    }
-    return 0;
-  }
+  /* dpi файла: PNG — pHYs, JPEG — разрешение Photoshop или JFIF. 0 — не указано. */
+  function dpiOf(bytes, png) { return png ? P.dpiOf(bytes) : A.jpegDpi(bytes.subarray(0, 1 << 18)); }
 
   /* Кусок макета в RGB-холст (для чтения легенды и квадратиков). */
   function regionCanvas(dec, r) {
@@ -388,7 +366,7 @@
   /* Номера и значки из легенды (их проверяет пользователь), квадратики легенды, размер холста. Читается,
    * пока точки файла ещё в памяти. Значки без строки в легенде — пустая строка: номер впишет пользователь. */
   function readKit(dec, grid, legend, cl, bytes, png) {
-    const dpi = dpiOf(dec, bytes, png), pitchMm = dpi ? (grid.pitch / dpi) * 25.4 : 2.5;
+    const pitchMm = A.cellMm(grid.pitch, dpiOf(bytes, png));
     const kit = { pitchMm: pitchMm, wCm: Math.round((grid.cols * pitchMm) / 10), hCm: Math.round((grid.rows * pitchMm) / 10), items: [], sqCache: new Map() };
     let ocr = [], squares = [], thumbs = [];
     if (legend && OCR) {

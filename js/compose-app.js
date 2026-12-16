@@ -6,8 +6,8 @@
   'use strict';
 
   const T = A.T, P = A.pngEdit, S = A.layoutScan, SI = A.schemeImport, OCR = A.schemeOcr;
-  const ASSET_VERSION = 39; // тот же номер, что в адресах скриптов в compose.html
-  const VERSION = T('версия') + ' 39 · 15.12.2026';
+  const ASSET_VERSION = 40; // тот же номер, что в адресах скриптов в compose.html
+  const VERSION = T('версия') + ' 40 · 16.12.2026';
   const $ = function (id) { return document.getElementById(id); };
   // схема держится в памяти точками (3 байта на точку) и картинкой (4 байта) — 100×100 см при 300 dpi (145 млн точек)
   // занимает около 1 ГБ, при открытии и замене значков до 1,5 ГБ. deviceMemory (примерная память устройства в ГБ)
@@ -142,12 +142,21 @@
       const pngs = rest.filter(function (f) { return /\.png$/i.test(f.name) || f.type === 'image/png'; }).sort(function (a, b) { return b.size - a.size; });
       if (pngs.length && (!state.scheme || files.length > 1)) scheme = pngs[0];
     }
-    if (!photo) photo = rest.filter(function (f) { return f !== scheme; })[0] || null;
-    if (!scheme && !photo) { setStatus(T('Среди файлов нет схемы: нужен «Схема для печати.png» из программы.'), 'error'); return; }
+    // схема, сохранённая в JPG (или PNG без подсказки в имени): узнаём по содержимому — есть сетка и легенда.
+    // Пока схема не открыта: иначе проверка закрыла бы открытую схему.
+    const probe = !scheme && !state.scheme ? rest.filter(function (f) { return f !== photo; }).sort(function (a, b) { return b.size - a.size; }).slice(0, 3) : [];
+    if (!scheme && !photo && !probe.length) photo = rest[0] || null;
+    if (!scheme && !photo && !probe.length) { setStatus(T('Среди файлов нет схемы: нужен «Схема для печати.png» из программы.'), 'error'); return; }
     state.busy = true;
     $('save').disabled = true;
     try {
       if (scheme) await openScheme(scheme);
+      else {
+        for (const f of probe) {
+          try { await openScheme(f); scheme = f; break; } catch (e) { if (e.code !== 'grid' && e.code !== 'legend') throw e; }
+        }
+      }
+      if (!photo) photo = rest.filter(function (f) { return f !== scheme; })[0] || null;
       if (photo) await openPhoto(photo);
       if (!state.scheme) { setStatus(T('Картинку взяли. Теперь добавьте схему из программы: «Схема для печати.png».')); return; }
       $('metaStep').hidden = false;
@@ -205,9 +214,9 @@
       const cl = await S.classify(dec, g, f.width, grid, legendObj, function () { return wait(0); });
       g = null; // оттенки серого больше не нужны
       // dpi файла (по умолчанию 300) — чтобы узнать шаг клетки в миллиметрах
-      let dpi = 300;
-      if (/\.png$/i.test(file.name) || file.type === 'image/png') dpi = P.dpiOf(new Uint8Array(await file.slice(0, 4096).arrayBuffer())) || 300;
-      const pitchMm = (grid.pitch / dpi) * 25.4;
+      // (схему иногда сохраняют в JPG — тогда dpi из заголовка JPEG; если шаг выходит не размером стразы — 2,5 мм)
+      const top = new Uint8Array(await file.slice(0, 1 << 18).arrayBuffer());
+      const pitchMm = A.cellMm(grid.pitch, P.isPng(head) ? P.dpiOf(top) : A.jpegDpi(top)), dpi = (grid.pitch * 25.4) / pitchMm;
       // схема без легенды: от внешней линии сетки до внешней
       const half = Math.ceil((grid.thin || 2) / 2);
       const box = { x0: Math.max(0, Math.round(grid.xs[0]) - half), y0: Math.max(0, Math.round(grid.ys[0]) - half),

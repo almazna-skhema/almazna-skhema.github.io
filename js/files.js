@@ -382,7 +382,45 @@
   }
 
   A.jpegCmyk = jpegCmyk;
+  /* dpi из заголовка JPEG: разрешение Photoshop, иначе JFIF. 0 — не указано. */
+  function jpegDpi(b) {
+    if (!b || b[0] !== 0xff || b[1] !== 0xd8) return 0;
+    let p = 2, jfif = 0, ps = 0;
+    while (p + 4 < b.length) {
+      if (b[p] !== 0xff) { p++; continue; }
+      const m = b[p + 1];
+      if (m === 0xff) { p++; continue; }
+      if (m === 0xd8 || m === 0x01 || (m >= 0xd0 && m <= 0xd7)) { p += 2; continue; }
+      if (m === 0xda || m === 0xd9) break;
+      const len = (b[p + 2] << 8) | b[p + 3], d = b.subarray(p + 4, Math.min(b.length, p + 2 + len));
+      if (m === 0xe0 && d.length >= 12 && d[0] === 0x4a && d[1] === 0x46 && d[2] === 0x49 && d[3] === 0x46 && d[4] === 0) {
+        const u = d[7], xd = (d[8] << 8) | d[9];
+        if (u === 1) jfif = xd; else if (u === 2) jfif = Math.round(xd * 2.54);
+      } else if (m === 0xed) { // Photoshop: ресурс 0x03ED, горизонтальное разрешение — число 16.16
+        for (let i = 0; i + 16 < d.length; i++) {
+          if (d[i] === 0x38 && d[i + 1] === 0x42 && d[i + 2] === 0x49 && d[i + 3] === 0x4d && d[i + 4] === 0x03 && d[i + 5] === 0xed) {
+            let o = i + 6;
+            const nl = d[o]; o += 1 + nl + ((nl + 1) % 2); // имя ресурса, выровнено до чётного
+            o += 4; // длина данных
+            if (o + 4 <= d.length) ps = Math.round(((d[o] << 8) | d[o + 1]) + ((d[o + 2] << 8) | d[o + 3]) / 65536);
+            break;
+          }
+        }
+      }
+      p += 2 + len;
+    }
+    return ps || jfif;
+  }
+
+  /* Шаг клетки в мм по шагу в точках: dpi файла, иначе 300; если выходит не размер стразы — 2,5 мм. */
+  function cellMm(pitchPx, dpi) {
+    const ok = function (d) { const mm = d > 0 ? (pitchPx / d) * 25.4 : 0; return mm >= 1.8 && mm <= 3.6 ? mm : 0; };
+    return ok(dpi) || ok(300) || 2.5;
+  }
+
   A.labelsDocx = labelsDocx;
+  A.jpegDpi = jpegDpi;
+  A.cellMm = cellMm;
   A.jpegSetDpi = jpegSetDpi;
   A.pdfFromJpeg = pdfFromJpeg;
   A.crc32 = crc32;

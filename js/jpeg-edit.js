@@ -1,7 +1,8 @@
 /* Правка готового JPEG без потери качества там, где ничего не меняется.
  * Файл раскладывается до коэффициентов DCT (как он хранится внутри), меняются только блоки 8×8
  * с изменёнными клетками, остальные записываются обратно точно такими же. Цвет не пересчитывается:
- * CMYK остаётся CMYK со своими значениями красок, RGB — RGB. Поддерживается обычный (baseline) JPEG. */
+ * CMYK остаётся CMYK со своими значениями красок, RGB — RGB. Читается обычный (baseline) и «прогрессивный»
+ * JPEG; записывается всегда обычный — коэффициенты те же, картинка не меняется. */
 (function (A) {
   'use strict';
 
@@ -72,8 +73,9 @@
           if (tc) acT[th] = t; else dcT[th] = t;
           p += 17 + total;
         }
-      } else if (m === 0xc0 || m === 0xc1) {
+      } else if (m === 0xc0 || m === 0xc1 || m === 0xc2) {
         if (seg[0] !== 8) throw fail('bits');
+        const progressive = m === 0xc2; // прогрессивный: коэффициенты приходят за несколько проходов — сразу в точки нельзя
         const height = u16(pos + 3), width = u16(pos + 5), n = seg[5], comps = [];
         if (!width || !height) throw fail('size');
         if (width * height > maxPixels) throw Object.assign(fail('big'), { width: width, height: height });
@@ -87,36 +89,41 @@
         comps.forEach(function (c) {
           c.w = Math.ceil((width * c.h) / hmax); c.hgt = Math.ceil((height * c.v) / vmax); // размер в своих точках
           c.bpl = mcusX * c.h; c.bpc = mcusY * c.v;                                     // блоков с запасом под MCU
-          if (planes) { c.pw = c.bpl * 8; c.plane = new Uint8Array(c.pw * c.bpc * 8); c.blk = new Int16Array(64); }
+          if (planes && !progressive) { c.pw = c.bpl * 8; c.plane = new Uint8Array(c.pw * c.bpc * 8); c.blk = new Int16Array(64); }
           else c.coefs = new Int16Array(c.bpl * c.bpc * 64);
         });
-        frame = { width: width, height: height, comps: comps, hmax: hmax, vmax: vmax, mcusX: mcusX, mcusY: mcusY };
-      } else if (m >= 0xc2 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) {
-        throw fail(m === 0xc2 ? 'progressive' : 'unsupported');
+        frame = { width: width, height: height, comps: comps, hmax: hmax, vmax: vmax, mcusX: mcusX, mcusY: mcusY, progressive: progressive };
+      } else if (m >= 0xc3 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) {
+        throw fail('unsupported');
       } else if (m === 0xdd) {
         restart = u16(pos + 2);
       } else if (m === 0xda) {
         if (!frame) throw fail('broken');
         const ns = seg[0], sc = [];
+        // прогрессивный проход: какие коэффициенты (ss…se) и какие их биты (ah → al)
+        const prog = frame.progressive ? { ss: seg[1 + ns * 2], se: seg[2 + ns * 2], ah: seg[3 + ns * 2] >> 4, al: seg[3 + ns * 2] & 15 } : null;
+        if (prog && (prog.se > 63 || prog.ss > prog.se || (prog.ss === 0 && prog.se !== 0) || (prog.ss > 0 && ns !== 1))) throw fail('broken');
         for (let i = 0; i < ns; i++) {
           const c = frame.comps.find(function (x) { return x.id === seg[1 + i * 2]; });
           if (!c) throw fail('broken');
           c.dc = dcT[seg[2 + i * 2] >> 4]; c.ac = acT[seg[2 + i * 2] & 15];
-          if (!c.dc || !c.ac) throw fail('broken');
-          if (planes && !(c.q = qt[c.tq])) throw fail('broken'); // точки считаем сразу — таблица квантования нужна уже здесь
+          if (prog ? (prog.ss === 0 ? !prog.ah && !c.dc : !c.ac) : !c.dc || !c.ac) throw fail('broken');
+          if (planes && !prog && !(c.q = qt[c.tq])) throw fail('broken'); // точки считаем сразу — таблица квантования нужна уже здесь
           sc.push(c);
         }
-        pos = await decodeScan(data, pos + len, frame, sc, restart, onStep);
+        pos = await decodeScan(data, pos + len, frame, sc, restart, onStep, prog);
         continue;
       }
       pos += len;
     }
     if (!frame) throw fail('broken');
     frame.comps.forEach(function (c) { if (!qt[c.tq]) throw fail('broken'); c.q = qt[c.tq]; c.blk = null; });
-    return { frame: frame, qt: qt, segs: segs, adobe: adobe };
+    const dec = { frame: frame, qt: qt, segs: segs, adobe: adobe };
+    if (planes && frame.progressive) await toPlanes(dec, onStep, true); // коэффициенты собраны — теперь в точки
+    return dec;
   }
 
-  async function decodeScan(data, start, frame, sc, restart, onStep) {
+  async function decodeScan(data, start, frame, sc, restart, onStep, prog) {
     let p = start, buf = 0, cnt = 0, marker = false, last = Date.now();
     const px = new Uint8Array(64);
     function fill() {
@@ -150,6 +157,61 @@
       cnt -= s;
       return v < (1 << (s - 1)) ? v - (1 << s) + 1 : v;
     }
+    function bits(n) {
+      fill();
+      const v = (buf >>> (cnt - n)) & ((1 << n) - 1);
+      cnt -= n;
+      return v;
+    }
+
+    // ---------- прогрессивные проходы (как в libjpeg: jdphuff.c) ----------
+    let eobrun = 0; // сколько ещё блоков подряд без коэффициентов в этом проходе
+    function dcFirst(c, off) {
+      const s = huff(c.dc);
+      c.pred += s ? extend(s) : 0;
+      c.coefs[off] = c.pred * (1 << prog.al);
+    }
+    function dcRefine(c, off) {
+      if (bits(1)) c.coefs[off] |= 1 << prog.al;
+    }
+    function acFirst(c, off) {
+      if (eobrun > 0) { eobrun--; return; }
+      const co = c.coefs;
+      for (let k = prog.ss; k <= prog.se; k++) {
+        const rs = huff(c.ac), r = rs >> 4, s = rs & 15;
+        if (s) {
+          k += r;
+          if (k > 63) throw fail('broken');
+          co[off + ZZ[k]] = extend(s) * (1 << prog.al);
+        } else if (r === 15) k += 15;
+        else { eobrun = (1 << r) - 1; if (r) eobrun += bits(r); break; }
+      }
+    }
+    function acRefine(c, off) {
+      const co = c.coefs, p1 = 1 << prog.al, m1 = -1 << prog.al;
+      let k = prog.ss;
+      const fix = function (z) { if (bits(1) && (co[z] & p1) === 0) co[z] += co[z] >= 0 ? p1 : m1; };
+      if (eobrun === 0) {
+        for (; k <= prog.se; k++) {
+          const rs = huff(c.ac);
+          let r = rs >> 4, s = rs & 15;
+          if (s) s = bits(1) ? p1 : m1;
+          else if (r !== 15) { eobrun = 1 << r; if (r) eobrun += bits(r); break; }
+          // уже ненулевые получают бит уточнения, нулевые пропускаем r штук — до места нового коэффициента
+          do {
+            const z = off + ZZ[k];
+            if (co[z] !== 0) fix(z);
+            else if (--r < 0) break;
+            k++;
+          } while (k <= prog.se);
+          if (s) { if (k > 63) throw fail('broken'); co[off + ZZ[k]] = s; }
+        }
+      }
+      if (eobrun > 0) {
+        for (; k <= prog.se; k++) { const z = off + ZZ[k]; if (co[z] !== 0) fix(z); }
+        eobrun--;
+      }
+    }
     function block(c, off) {
       const direct = c.blk, co = direct || c.coefs, o = direct ? 0 : off, s = huff(c.dc);
       if (direct) co.fill(0);
@@ -170,18 +232,19 @@
       }
     }
     sc.forEach(function (c) { c.pred = 0; });
+    const one = !prog ? block : prog.ss === 0 ? (prog.ah ? dcRefine : dcFirst) : (prog.ah ? acRefine : acFirst);
     let total, run;
     if (sc.length === 1) { // отдельный проход для одной составляющей: только блоки внутри картинки
       const c = sc[0], bw = Math.ceil(c.w / 8), bh = Math.ceil(c.hgt / 8);
       total = bw * bh;
-      run = function (i) { block(c, ((Math.floor(i / bw)) * c.bpl + (i % bw)) * 64); };
+      run = function (i) { one(c, ((Math.floor(i / bw)) * c.bpl + (i % bw)) * 64); };
     } else {
       total = frame.mcusX * frame.mcusY;
       run = function (i) {
         const my = Math.floor(i / frame.mcusX), mx = i % frame.mcusX;
         for (let k = 0; k < sc.length; k++) {
           const c = sc[k];
-          for (let v = 0; v < c.v; v++) for (let h = 0; h < c.h; h++) block(c, ((my * c.v + v) * c.bpl + mx * c.h + h) * 64);
+          for (let v = 0; v < c.v; v++) for (let h = 0; h < c.h; h++) one(c, ((my * c.v + v) * c.bpl + mx * c.h + h) * 64);
         }
       };
     }
@@ -190,6 +253,7 @@
         cnt = 0; buf = 0;
         while (p < data.length - 1 && !(data[p] === 0xff && data[p + 1] >= 0xd0 && data[p + 1] <= 0xd7)) p++;
         p += 2; marker = false;
+        eobrun = 0;
         sc.forEach(function (c) { c.pred = 0; });
       }
       run(i);
