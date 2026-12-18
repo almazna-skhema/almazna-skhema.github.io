@@ -12,7 +12,8 @@
 
   /* Кусок картинки → яркость (0…255). */
   function grayOf(src, r) {
-    const w = r.x1 - r.x0 + 1, h = r.y1 - r.y0 + 1, cv = A.makeCanvas(w, h), x = cv.getContext('2d', { willReadFrequently: true });
+    // крошечный квадратик (уменьшенная копия схемы) — хотя бы одна точка, а не ошибка браузера
+    const w = Math.max(1, r.x1 - r.x0 + 1), h = Math.max(1, r.y1 - r.y0 + 1), cv = A.makeCanvas(w, h), x = cv.getContext('2d', { willReadFrequently: true });
     x.fillStyle = '#ffffff';
     x.fillRect(0, 0, w, h);
     x.drawImage(src, r.x0, r.y0, w, h, 0, 0, w, h);

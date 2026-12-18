@@ -3,9 +3,10 @@
   'use strict';
 
   const T = A.T; // перевод надписи на выбранный язык
+  const D = A.diag; // отчёты о сбоях, распознавание файлов
 
-  const ASSET_VERSION = 40; // тот же номер, что в адресах скриптов в index.html
-  const VERSION = T('версия') + ' 40 · 16.12.2026';
+  const ASSET_VERSION = 41; // тот же номер, что в адресах скриптов в index.html
+  const VERSION = T('версия') + ' 41 · 18.12.2026';
   const $ = function (id) { return document.getElementById(id); };
   const defaultPal = A.parsePalette(A.DMC_RAW);
   let pal = defaultPal;      // действующая таблица цветов
@@ -29,8 +30,13 @@
   const DEFAULTS = { wCm: 40, hCm: 50, nColors: 26, cleanup: 1, smooth: 20, dither: 0, brightness: 0, contrast: 0, saturation: 0, gram: '0,0057', minCount: 0, lines: '0', autoLight: '0', reserve: 0 };
   const FILE_NAMES = { mosaic: T('Вид мозаики.png'), scheme: T('Схема для печати.png'), legend: T('Легенда.png'), layout: T('Макет.png'), insert: T('Вкладыш в набор.png') };
   const MAX_CM = 200; // самый большой холст по одной стороне
-  const IMAGE_EXT = /\.(jpe?g|png|webp|gif|bmp|avif|svg)$/i;
-  const MAX_IMAGE_PIXELS = 150e6;
+  const IMAGE_EXT = /\.(jpe?g|jpe|jfif|png|webp|gif|bmp|avif|svg|hei[cf]|tiff?)$/i; // HEIC и TIFF — чтобы сказать, что с ними делать
+  // телефоны и планшеты не держат огромные фото в памяти — там предел меньше
+  const SMALL_DEVICE = (!!window.matchMedia && window.matchMedia('(pointer: coarse)').matches) || (navigator.deviceMemory > 0 && navigator.deviceMemory < 4);
+  const MAX_IMAGE_PIXELS = SMALL_DEVICE ? 50e6 : 150e6;
+  const SECTION = T('Алмазная схема');
+  const OP_OPEN = 'открыть картинку', OP_COMPUTE = 'пересчитать схему', OP_SAVE = 'сохранить файлы', OP_BATCH = 'собрать комплекты для нескольких картинок';
+  let showDiag = function () {}, reportError = function () {};
   const JPEG_MAX_PIXELS = 170e6; // файл для типографии: 300 dpi до холста 100 × 100 см с полями
   const PICK_LIMIT = 120; // сколько цветов показывать в окне замены
   const MAX_LOGOS = 4, LOGO_SIDE = 800, UNDO_LIMIT = 60, UNDO_CELLS = 2e6, MAX_BATCH = 20;
@@ -71,6 +77,8 @@
     s.textContent = text;
     s.classList.toggle('error', kind === 'error');
     s.classList.toggle('ok', kind === 'ok');
+    s.classList.toggle('warn', kind === 'warn');
+    if (kind !== 'error') showDiag(null); // отчёт — только к сообщению об ошибке
   }
 
   // ---------- настройки ----------
@@ -329,6 +337,7 @@
     const p = params();
     const t0 = performance.now();
     let res;
+    D.busy(SECTION, VERSION, OP_COMPUTE, null, p.cols + ' × ' + p.rows + ' страз');
     try {
       const grid = A.sampleGrid(state.img, p.cols, p.rows, p);
       state.core = A.quantizeCore(grid, activePalette(), p);
@@ -345,15 +354,25 @@
       $('holder').hidden = true;
       $('empty').hidden = false;
       $('zip').disabled = $('saveOne').disabled = true;
-      setStatus(T('Не удалось обработать картинку. Попробуйте сохранить её как JPG или PNG и загрузить снова.'), 'error');
+      D.idle();
+      const big = p.cols * p.rows > 150000;
+      setStatus(big ? T('Не удалось посчитать схему: на холст ') + p.cols + ' × ' + p.rows + T(' страз браузеру не хватило памяти. Уменьшите размер холста или закройте другие вкладки.')
+        : T('Не удалось обработать картинку. Попробуйте сохранить её как JPG или PNG и загрузить снова.'), 'error');
+      const rep = D.create(SECTION, VERSION, state.imgBlob);
+      D.note(rep, 'Холст', p.cols + ' × ' + p.rows + ' страз, цветов ' + p.nColors);
+      D.fail(rep, D.isMemory(e) ? 'memory' : 'compute', 'не посчиталась схема', e);
+      showDiag(rep);
       return;
     }
+    D.idle();
     state.p = p;
     state.res = res;
     lastCell = null;
-    drawCrop();
-    dropCache(['original']);
-    afterResult();
+    try {
+      drawCrop();
+      dropCache(['original']);
+      afterResult();
+    } catch (e) { reportError(e, 'показ схемы'); return; }
     const got = res.picked, asked = Math.min(p.nColors, activePalette().items.length);
     const pt = state.paint;
     setStatus(T('Готово за ') + ((performance.now() - t0) / 1000).toFixed(1).replace('.', ',') + T(' с') +
@@ -377,8 +396,10 @@
   function applyOverlays() {
     if (timer !== null && pendingFull) { flush(); return; } // полный пересчёт и так на подходе
     if (!state.core) return;
-    state.res = A.compose(state.core, overlays());
-    afterResult();
+    try {
+      state.res = A.compose(state.core, overlays());
+      afterResult();
+    } catch (e) { reportError(e, 'правка схемы'); }
   }
 
   function rerender() {
@@ -1305,6 +1326,7 @@
   /* JPEG для типографии — в том виде, в каком его делают сейчас: CMYK (мелованная бумага,
    * FOGRA39) и ровно 300 dpi. Макет пересчитывается с рабочего разрешения в 300 dpi и кодируется
    * полосами по 8 строк, чтобы страница не замирала. Не вышло — отдаём обычный JPEG в RGB. */
+  let cmykFailed = false; // файл для типографии пришлось сохранить в RGB — скажем об этом
   async function canvasJpeg(cv, pxPerMm) {
     let small = null;
     try {
@@ -1333,6 +1355,7 @@
       return joinBytes(enc.finish());
     } catch (e) {
       console.error(e);
+      cmykFailed = true;
       return canvasJpegBytes(cv).then(function (jpg) { return A.jpegSetDpi(jpg, pxPerMm * 25.4); });
     } finally {
       release(small);
@@ -1483,16 +1506,26 @@
     lab.textContent = label;
     setStatus(T('Готовлю файлы в печатном качестве, это займёт несколько секунд…'));
     await wait(40);
+    cmykFailed = false;
+    D.busy(SECTION, VERSION, OP_SAVE, state.imgBlob, state.p.cols + ' × ' + state.p.rows + ' страз');
     try {
       const wanted = dpiOf(exportCell(state.p, state.res), state.p);
       const dpi = await job();
-      setStatus(dpi && dpi < wanted
-        ? T('Сохранено, но с разрешением ') + dpi + T(' dpi: это устройство не справляется с большим. Для печати лучше скачать с компьютера.')
-        : T('Сохранено в папку загрузок'), 'ok');
+      const low = dpi && dpi < wanted;
+      setStatus((low ? T('Сохранено, но с разрешением ') + dpi + T(' dpi: это устройство не справляется с большим. Для печати лучше скачать с компьютера.')
+        : T('Сохранено в папку загрузок')) +
+        (cmykFailed ? T(' Внимание: файл для типографии сохранён в RGB, а не в CMYK — не загрузился модуль цветов. Обновите страницу (нужен интернет) и сохраните ещё раз.') : ''),
+        cmykFailed ? 'warn' : 'ok');
     } catch (e) {
       console.error(e);
-      setStatus(T('Не получилось сохранить: браузеру не хватило памяти. Уменьшите размер холста или скачайте с компьютера.'), 'error');
+      setStatus(T('Не получилось сохранить: скорее всего, браузеру не хватило памяти. Уменьшите размер холста, закройте другие вкладки или сохраните с компьютера.'), 'error');
+      const rep = D.create(SECTION, VERSION, state.imgBlob);
+      D.note(rep, 'Холст', state.p.cols + ' × ' + state.p.rows + ' страз · ' + state.p.wCm + ' × ' + state.p.hCm + ' см');
+      D.note(rep, 'Что сохраняли', label);
+      D.fail(rep, D.isMemory(e) ? 'memory' : 'export', 'файл не сохранился', e);
+      showDiag(rep);
     }
+    D.idle();
     lab.textContent = old;
     state.busy = false;
     $('zip').disabled = !state.res;
@@ -1625,9 +1658,26 @@
   let loadSeq = 0; // открывается только последняя выбранная картинка, даже если прежняя догрузится позже
   function staleLoad() { const e = new Error('stale'); e.stale = true; return e; }
 
+  function tooBigMessage(iw, ih) {
+    return T('Картинка слишком большая: ') + fmt(iw) + ' × ' + fmt(ih) + T(' точек (') + Math.round(iw * ih / 1e6) + T(' млн), а здесь можно до ') + Math.round(MAX_IMAGE_PIXELS / 1e6) +
+      T(' млн. Уменьшите её (для схемы хватает 4000–6000 точек по длинной стороне)') + (SMALL_DEVICE ? T(' или откройте на компьютере.') : '.');
+  }
+
+  /* opt.quiet — без сообщений об ошибке (прошлая работа при открытии страницы); opt.info — что узнали о файле по байтам. */
   function loadImage(src, name, isBlob, opt) {
     opt = opt || {};
     const seq = ++loadSeq;
+    const info = opt.info || { kind: '', name: '', w: 0, h: 0 };
+    const fail = function (msg, code, err) {
+      D.idle();
+      if (opt.quiet) return;
+      setStatus(msg, 'error');
+      const rep = D.create(SECTION, VERSION, opt.blob);
+      if (info.kind) D.note(rep, 'Формат', D.describe(info));
+      D.fail(rep, code, msg, err);
+      showDiag(rep);
+    };
+    if (opt.blob && !batchRunning) D.busy(SECTION, VERSION, OP_OPEN, opt.blob, info.w ? info.w + ' × ' + info.h : '');
     return new Promise(function (resolve, reject) {
       const img = new Image();
       img.onload = function () {
@@ -1635,7 +1685,7 @@
         const iw = img.naturalWidth, ih = img.naturalHeight;
         if (!iw || !ih || iw * ih > MAX_IMAGE_PIXELS) {
           if (isBlob) URL.revokeObjectURL(src);
-          setStatus(iw && ih ? T('Картинка слишком большая. Уменьшите её до 10 000 точек по длинной стороне.') : T('В файле нет изображения.'), 'error');
+          fail(iw && ih ? tooBigMessage(iw, ih) : T('В файле нет изображения.'), iw && ih ? 'too-big' : 'empty-image');
           reject(new Error('bad image size'));
           return;
         }
@@ -1647,7 +1697,8 @@
         } catch (e) {
           console.error(e);
           if (isBlob) URL.revokeObjectURL(src);
-          setStatus(T('Не удалось прочитать эту картинку. Сохраните её как JPG или PNG и загрузите снова.'), 'error');
+          fail(D.isMemory(e) ? T('Браузеру не хватило памяти, чтобы открыть картинку ') + fmt(iw) + ' × ' + fmt(ih) + T(' точек. Закройте другие вкладки или уменьшите картинку.')
+            : T('Не удалось прочитать эту картинку. Сохраните её как JPG или PNG и загрузите снова.'), D.isMemory(e) ? 'memory' : 'read', e);
           reject(e);
           return;
         }
@@ -1688,44 +1739,76 @@
         clearTimeout(timer);
         timer = null;
         pendingFull = false;
+        D.idle();
         recompute();
+        setTimeout(function () { loadCmykLut().catch(function () {}); }, 5000); // модуль CMYK — заранее, пока есть интернет
         if (!batchRunning) setStep(opt.keep ? 4 : 2); // новая картинка — к размеру холста; сохранённая работа — сразу к правке
+        // предупреждения о самом файле — после «Готово», чтобы их увидели
+        const warn = [];
+        if (info.truncated) warn.push(T('Файл скачан не до конца — внизу картинки может быть серая полоса. Скачайте его заново.'));
+        if (!opt.keep && info.kind !== 'svg' && Math.max(iw, ih) < 1000) warn.push(T('Картинка маленькая (') + iw + ' × ' + ih + T(' точек) — схема получится размытой. Если есть оригинал (не из мессенджера), лучше взять его.'));
+        if (warn.length && state.res && !batchRunning) setStatus(warn.join(' '), 'warn');
         resolve();
         } catch (e) { // например, браузеру (iPad) не хватило памяти на холст — не оставляем страницу «занятой»
           console.error(e);
-          setStatus(T('Не удалось прочитать эту картинку. Сохраните её как JPG или PNG и загрузите снова.'), 'error');
+          fail(D.isMemory(e) ? T('Браузеру не хватило памяти, чтобы открыть картинку ') + fmt(iw) + ' × ' + fmt(ih) + T(' точек. Закройте другие вкладки или уменьшите картинку.')
+            : T('Не удалось прочитать эту картинку. Сохраните её как JPG или PNG и загрузите снова.'), D.isMemory(e) ? 'memory' : 'read', e);
           reject(e);
         }
       };
       img.onerror = function () {
         if (seq !== loadSeq) { if (isBlob) URL.revokeObjectURL(src); reject(staleLoad()); return; }
         if (isBlob) URL.revokeObjectURL(src);
-        setStatus(T('Не удалось открыть файл. Подойдут JPG, PNG, WebP. Фото с iPhone в формате HEIC сначала сохраните как JPG.'), 'error');
+        fail(info.kind ? D.decodeMessage(info, T) : T('Не удалось открыть файл. Подойдут JPG, PNG, WebP. Фото с iPhone в формате HEIC сначала сохраните как JPG.'), 'decode');
         reject(new Error('image load failed'));
       };
       img.src = src;
     });
   }
 
-  function loadFile(file) {
+  function busyMessage() { setStatus(T('Подождите: идёт сохранение. Новый файл откройте, когда оно закончится.'), 'warn'); }
+
+  /* Что за файл — по первым байтам, а не по имени: Telegram и облака называют файлы как угодно. */
+  async function loadFile(file) {
     if (!file) return;
-    if (state.busy) return;
+    if (state.busy) { busyMessage(); return; }
     if (/\.(csv|txt)$/i.test(file.name)) { loadPaletteFile(file); return; } // таблицу цветов тоже можно перетащить
     if (/\.(almaz|json)$/i.test(file.name)) { openProjectFile(file); return; }
-    if (!isImageFile(file)) { setStatus(T('Это не картинка. Подойдут JPG, PNG, WebP.'), 'error'); return; }
     setStatus(T('Открываю картинку…'));
-    loadImage(URL.createObjectURL(file), file.name, true, { blob: file }).catch(function () {});
+    const info = await D.sniff(file);
+    if (info.kind === 'json') { openProjectFile(file); return; }
+    const msg = D.kindMessage(info, T);
+    // незнакомый формат с расширением картинки — пусть браузер попробует (вдруг умеет); HEIC умеет Safari
+    if (msg && info.kind !== 'heic' && !(info.kind === 'unknown' && isImageFile(file))) {
+      setStatus(msg, 'error');
+      const rep = D.create(SECTION, VERSION, file);
+      D.note(rep, 'Формат', D.describe(info));
+      D.fail(rep, 'format', msg);
+      showDiag(rep);
+      return;
+    }
+    if (info.w * info.h > MAX_IMAGE_PIXELS) { // огромную картинку даже не раскодируем — на телефоне вкладка бы упала
+      const m = tooBigMessage(info.w, info.h);
+      setStatus(m, 'error');
+      const rep = D.create(SECTION, VERSION, file);
+      D.note(rep, 'Формат', D.describe(info));
+      D.fail(rep, 'too-big', m);
+      showDiag(rep);
+      return;
+    }
+    loadImage(URL.createObjectURL(file), file.name, true, { blob: file, info: info }).catch(function () {});
   }
 
   /* Несколько картинок сразу — делаем комплект для каждой. */
   function loadFiles(list) {
     const files = Array.prototype.slice.call(list || []);
     const images = files.filter(isImageFile);
-    if (images.length > 1) runBatch(images); else loadFile(files[0]);
+    if (images.length > 1) runBatch(images); else loadFile(images[0] || files[0]);
   }
 
   // ---------- пачка картинок ----------
   let batchRunning = false;
+  function info0(e) { return D.isMemory(e) ? ' (' + T('не хватило памяти') + ')' : e && /image load failed/.test(e.message) ? ' (' + T('не открылась') + ')' : ''; }
 
   async function runBatch(files) {
     if (state.busy) return;
@@ -1740,7 +1823,11 @@
         setStatus(T('Картинка ') + (i + 1) + T(' из ') + files.length + ': ' + f.name + T(' — готовлю комплект…'));
         await wait(40);
         try {
-          await loadImage(URL.createObjectURL(f), f.name, true, { blob: f });
+          const info = await D.sniff(f);
+          if (D.kindMessage(info, T) && info.kind !== 'heic' && info.kind !== 'unknown') throw Object.assign(new Error('format'), { why: info.name || T('не картинка') });
+          if (info.w * info.h > MAX_IMAGE_PIXELS) throw Object.assign(new Error('big'), { why: T('слишком большая') });
+          D.busy(SECTION, VERSION, OP_BATCH, f, (i + 1) + ' из ' + files.length);
+          await loadImage(URL.createObjectURL(f), f.name, true, { blob: f, info: info, quiet: true });
           if (!state.res) throw new Error('нет результата');
           setStatus(T('Картинка ') + (i + 1) + T(' из ') + files.length + ': ' + f.name + T(' — готовлю комплект…'));
           const built = await buildFiles(kinds);
@@ -1751,7 +1838,7 @@
           built.forEach(function (b) { out.push({ name: folder + '/' + b.name, data: b.data }); });
         } catch (e) {
           console.error(e);
-          failed.push(f.name);
+          failed.push(f.name + (e && e.why ? ' (' + e.why + ')' : info0(e)));
         }
       }
       const done = files.length - failed.length;
@@ -1763,6 +1850,7 @@
       console.error(e);
       setStatus(T('Не получилось собрать архив: браузеру не хватило памяти. Загрузите меньше картинок за раз.'), 'error');
     }
+    D.idle();
     state.busy = batchRunning = false;
     touch(); // последняя картинка пачки остаётся открытой — её и запоминаем
     $('zip').disabled = !state.res;
@@ -1905,8 +1993,27 @@
     }
     jobs.push(dbPut('state', projectData()));
     jobs.push(saveRecent());
-    return Promise.all(jobs).catch(function () { /* хранилище недоступно — остаётся файл проекта */ });
+    if (!persistAsked && navigator.storage && navigator.storage.persist) { persistAsked = true; navigator.storage.persist().catch(function () {}); } // чтобы браузер сам не чистил
+    return Promise.all(jobs).catch(function (e) {
+      // места не хватило: убираем недавние работы (кроме этой) и пробуем ещё раз; не вышло — говорим один раз
+      if (!/quota/i.test(String(e && (e.name + e.message)))) return;
+      return dbGet('recent').then(function (list) {
+        list = Array.isArray(list) ? list : [];
+        const keep = list.filter(function (r) { return r && r.id === state.imgId; });
+        return Promise.all(list.filter(function (r) { return r && r.id !== state.imgId; })
+          .map(function (r) { recentIds.delete(r.id); return Promise.all([dbDel('work:' + r.id), dbDel('img:' + r.id)]); }))
+          .then(function () { showRecent(keep); return dbPut('recent', keep); });
+      }).then(function () {
+        imageDirty = true;
+        return Promise.all([imageBlob().then(function (blob) { return dbPut('image', { blob: blob, name: state.imgName, id: state.imgId }); }), dbPut('state', projectData())]);
+      }).catch(function () {
+        if (storageWarned) return;
+        storageWarned = true;
+        setStatus(T('Браузер не даёт сохранить работу (мало места на диске). Сохраните проект файлом — кнопка «Сохранить проект».'), 'warn');
+      });
+    });
   }
+  let persistAsked = false, storageWarned = false;
 
   // ---------- недавние работы ----------
   const RECENT_MAX = 8;
@@ -1963,26 +2070,53 @@
     });
   }
 
+  /* Картинка открывается? Проверяем до того, как трогать настройки: иначе при сбое у открытой картинки
+   * остались бы чужие поля, палитра и прорисовка. */
+  function probeImage(src) {
+    return new Promise(function (resolve, reject) {
+      const img = new Image();
+      img.onload = function () {
+        const w = img.naturalWidth, h = img.naturalHeight;
+        img.src = '';
+        if (!w || !h) reject(new Error('empty'));
+        else if (w * h > MAX_IMAGE_PIXELS) reject(Object.assign(new Error('big'), { msg: tooBigMessage(w, h) }));
+        else resolve();
+      };
+      img.onerror = function () { reject(new Error('image load failed')); };
+      img.src = src;
+    });
+  }
+
   function openRecent(id) {
-    if (state.busy) return;
+    if (state.busy) { busyMessage(); return; }
     Promise.all([dbGet('work:' + id), dbGet('img:' + id)]).then(function (got) {
       const st = got[0], blob = got[1];
       if (!st || !(blob instanceof Blob)) throw new Error('нет работы');
-      applyProjectData(st);
-      return loadImage(URL.createObjectURL(blob), st.name, true, { keep: true, blob: blob, id: id });
-    }).catch(function (e) { if (!(e && e.stale)) setStatus(T('Не удалось открыть эту работу: её нет в памяти браузера.'), 'error'); });
+      const url = URL.createObjectURL(blob);
+      return probeImage(url).then(function () {
+        applyProjectData(st);
+        return loadImage(url, st.name, true, { keep: true, blob: blob, id: id });
+      }, function (e) { URL.revokeObjectURL(url); throw e; });
+    }).catch(function (e) {
+      if (e && e.stale) return;
+      setStatus(e && e.msg ? e.msg : T('Не удалось открыть эту работу: её нет в памяти браузера.'), 'error');
+    });
   }
 
-  function restoreWork() {
+  /* Прошлая работа при открытии страницы. Не открылась — молча (страница просто пустая), без сообщений про формат. */
+  function restoreWork(keepStatus) {
     return Promise.all([dbGet('state'), dbGet('image')]).then(function (got) {
       const st = got[0], im = got[1];
       if (state.img || !im || !(im.blob instanceof Blob)) return;
       const same = !!st && typeof st === 'object' && st.imageId === im.id;
-      if (same) applyProjectData(st);
-      return loadImage(URL.createObjectURL(im.blob), im.name, true, { keep: same, blob: im.blob, id: im.id, stored: true }).then(function () {
-        setStatus(T('Открыта прошлая работа') + (im.name ? ' — ' + im.name : '') + T('. Чтобы начать новую, загрузите другую картинку.'));
+      const url = URL.createObjectURL(im.blob);
+      return probeImage(url).then(function () {
+        if (same) applyProjectData(st);
+        return loadImage(url, im.name, true, { keep: same, blob: im.blob, id: im.id, stored: true, quiet: true });
+      }, function (e) { URL.revokeObjectURL(url); throw e; }).then(function () {
+        if (!keepStatus) setStatus(T('Открыта прошлая работа') + (im.name ? ' — ' + im.name : '') + T('. Чтобы начать новую, загрузите другую картинку.'));
       });
-    }).catch(function () { /* нет сохранённой работы или хранилище недоступно */ });
+    }).catch(function () { /* нет сохранённой работы, она не открылась или хранилище недоступно */ });
   }
 
   function blobToDataUrl(blob) {
@@ -2011,12 +2145,19 @@
   }
 
   function openProjectFile(file) {
-    if (!file || state.busy) return;
-    if (file.size > 120e6) { setStatus(T('Файл проекта слишком большой.'), 'error'); return; }
+    if (!file) return;
+    if (state.busy) { busyMessage(); return; }
+    if (file.size > (SMALL_DEVICE ? 60e6 : 120e6)) { setStatus(T('Файл проекта слишком большой') + ' (' + Math.round(file.size / 1048576) + T(' МБ).') + (SMALL_DEVICE ? T(' Откройте его на компьютере.') : ''), 'error'); return; }
     setStatus(T('Открываю проект…'));
+    let o = null;
     file.text().then(function (text) {
-      const o = JSON.parse(text);
+      try { o = JSON.parse(text); } catch (e) { throw new Error('не проект'); }
+      if (o && o.app === 'almaz-canvas') throw Object.assign(new Error('чужой'), { msg: T('Это проект раздела «Фото на холсте» — откройте его там (вкладка вверху страницы).') });
       if (!o || o.app !== 'almaz-schema' || typeof o.image !== 'string' || !/^data:image\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=]+$/i.test(o.image)) throw new Error('не проект');
+      return probeImage(o.image).catch(function (e) {
+        throw Object.assign(e, { msg: e.msg || T('Картинка внутри проекта не открылась: проект повреждён или браузеру не хватило памяти.') });
+      });
+    }).then(function () {
       applyProjectData(o);
       const logos = (Array.isArray(o.logos) ? o.logos : []).filter(function (l) {
         return l && typeof l.data === 'string' && /^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(l.data);
@@ -2034,7 +2175,11 @@
     }).catch(function (e) {
       if (e && e.stale) return; // пока открывался проект, выбрали другую картинку
       console.error(e);
-      setStatus(T('Не удалось открыть проект: файл повреждён или это не проект «Алмазной схемы».'), 'error');
+      const msg = e && e.msg ? e.msg : T('Не удалось открыть проект: файл повреждён или это не проект «Алмазной схемы».');
+      setStatus(msg, 'error');
+      const rep = D.create(SECTION, VERSION, file);
+      D.fail(rep, 'project', msg, e);
+      showDiag(rep);
     });
   }
 
@@ -2410,6 +2555,11 @@
       });
     });
     $('version').textContent = VERSION;
+    showDiag = D.button(T);
+    reportError = D.guard({ section: SECTION, version: VERSION, status: setStatus, show: function (rep) { showDiag(rep); }, T: T });
+    // перед обновлением на новую версию — сохранить работу
+    A.beforeUpdate = function () { clearTimeout(saveTimer); return autosave(); };
+    const crash = D.crashed(); // прошлый раз вкладка упала посреди работы?
     loadSettings();
     restorePalette();
     restoreMarks();
@@ -2419,7 +2569,11 @@
     showLogos();
     restoreLogos();
     showStockNote();
-    restoreWork();
+    if (crash) {
+      // прошлую работу сами не открываем — вдруг вкладка упала как раз на ней; она есть в «Недавних»
+      setStatus(D.crashMessage(crash, T), 'error');
+      showDiag(crash);
+    } else restoreWork();
     dbGet('recent').then(showRecent, function () {});
     $('nColors').addEventListener('input', function () { wantColors = +$('nColors').value; });
     normalizeInputs();
@@ -2483,6 +2637,7 @@
       dragDepth = 0;
       dragMark(false);
       if (e.dataTransfer && e.dataTransfer.files.length) loadFiles(e.dataTransfer.files);
+      else if (e.dataTransfer) setStatus(T('Перетащите сам файл из папки на компьютере. Картинку из другой вкладки или мессенджера сначала сохраните на компьютер.'), 'warn');
     });
     document.addEventListener('paste', function (e) {
       const t = e.target, cd = e.clipboardData;

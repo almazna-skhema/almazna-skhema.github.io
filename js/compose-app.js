@@ -5,9 +5,9 @@
 (function (A) {
   'use strict';
 
-  const T = A.T, P = A.pngEdit, S = A.layoutScan, SI = A.schemeImport, OCR = A.schemeOcr;
-  const ASSET_VERSION = 40; // тот же номер, что в адресах скриптов в compose.html
-  const VERSION = T('версия') + ' 40 · 16.12.2026';
+  const T = A.T, P = A.pngEdit, S = A.layoutScan, SI = A.schemeImport, OCR = A.schemeOcr, D = A.diag;
+  const ASSET_VERSION = 41; // тот же номер, что в адресах скриптов в compose.html
+  const VERSION = T('версия') + ' 41 · 18.12.2026';
   const $ = function (id) { return document.getElementById(id); };
   // схема держится в памяти точками (3 байта на точку) и картинкой (4 байта) — 100×100 см при 300 dpi (145 млн точек)
   // занимает около 1 ГБ, при открытии и замене значков до 1,5 ГБ. deviceMemory (примерная память устройства в ГБ)
@@ -34,6 +34,7 @@
     s.textContent = text;
     s.classList.toggle('error', kind === 'error');
     s.classList.toggle('ok', kind === 'ok');
+    s.classList.toggle('warn', kind === 'warn');
   }
 
   // ---------- общие с «Алмазной схемой» настройки: сайты и картинки внизу макета ----------
@@ -130,9 +131,25 @@
   const SCHEME_NAME = /схем|scheme|schema/i, PHOTO_NAME = /исходн|вихідн|оригин|оригін|source|original/i, SKIP_NAME = /легенд|legend|вид вышив|вигляд|вид мозаик/i;
 
   async function loadFiles(list) {
-    const files = Array.prototype.filter.call(list || [], function (f) { return /\.(png|jpe?g)$/i.test(f.name) || /^image\/(png|jpeg)$/.test(f.type); });
-    if (!files.length) { setStatus(T('Нужны файлы PNG или JPG из папки программы.'), 'error'); return; }
-    if (state.busy) { setStatus(T('Подождите: предыдущие файлы ещё обрабатываются.')); return; }
+    const all = Array.prototype.slice.call(list || []);
+    if (!all.length) return;
+    if (state.busy) { setStatus(T('Подождите: предыдущие файлы ещё обрабатываются.'), 'warn'); return; }
+    // что за файлы — по первым байтам: Telegram и облака меняют имена и расширения
+    const infos = await Promise.all(all.map(function (f) { return D.sniff(f); }));
+    const files = all.filter(function (f, i) { return infos[i].kind === 'png' || infos[i].kind === 'jpeg'; });
+    const other = all.map(function (f, i) { return [f, infos[i]]; }).filter(function (x) { return x[1].kind !== 'png' && x[1].kind !== 'jpeg'; });
+    if (!files.length) {
+      const msg = other.length === 1 ? (D.kindMessage(other[0][1], T) || T('Это ') + (other[0][1].name || T('не картинка')) + T(', а нужны файлы PNG или JPG из папки программы.'))
+        : T('Нужны файлы PNG или JPG из папки программы, а здесь: ') + other.map(function (x) { return x[0].name + ' (' + (x[1].name || T('не картинка')) + ')'; }).join(', ') + '.';
+      setStatus(msg, 'error');
+      const rep = D.create(T('Макет из схемы'), VERSION, other[0][0]);
+      other.forEach(function (x) { D.note(rep, 'Файл ' + x[0].name, D.describe(x[1])); });
+      D.fail(rep, 'format', msg);
+      showDiag(rep);
+      return;
+    }
+    skipped = other.map(function (x) { return x[0].name; });
+    photoNote = "";
     // какой файл схема, какой — картинка
     let scheme = files.filter(function (f) { return SCHEME_NAME.test(f.name) && !SKIP_NAME.test(f.name); })[0] || null;
     let photo = files.filter(function (f) { return f !== scheme && PHOTO_NAME.test(f.name); })[0] || null;
@@ -148,31 +165,57 @@
     if (!scheme && !photo && !probe.length) photo = rest[0] || null;
     if (!scheme && !photo && !probe.length) { setStatus(T('Среди файлов нет схемы: нужен «Схема для печати.png» из программы.'), 'error'); return; }
     state.busy = true;
+    showDiag(null);
+    let notScheme = null; // отчёт о файле, который проверили как схему и взяли картинкой
     $('save').disabled = true;
     try {
       if (scheme) await openScheme(scheme);
       else {
         for (const f of probe) {
-          try { await openScheme(f); scheme = f; break; } catch (e) { if (e.code !== 'grid' && e.code !== 'legend') throw e; }
+          try { await openScheme(f); scheme = f; break; } catch (e) {
+            if (e.code !== 'grid' && e.code !== 'legend') throw e; // в том числе lowres: легенда нашлась — это схема
+            // сетка с линиями почти во всех клетках — это точно схема, просто легенда не нашлась: так и говорим
+            if (e.code === 'legend' && e.grid && e.grid.lines >= 0.45) throw e;
+            notScheme = e.rep;
+          }
         }
       }
-      if (!photo) photo = rest.filter(function (f) { return f !== scheme; })[0] || null;
+      if (!photo) {
+        // «Вид вышивки», переименованный Telegram, — тоже картинка; берём настоящую исходную, если она есть
+        const cands = rest.filter(function (f) { return f !== scheme; });
+        photo = cands[0] || null;
+        if (cands.length > 1 && state.scheme) {
+          for (const f of cands) { if (!(await looksLikeRender(f, state.scheme.cols, state.scheme.rows))) { photo = f; break; } }
+        }
+      }
       if (photo) await openPhoto(photo);
-      if (!state.scheme) { setStatus(T('Картинку взяли. Теперь добавьте схему из программы: «Схема для печати.png».')); return; }
+      if (!state.scheme) {
+        setStatus(T('Картинку взяли. Теперь добавьте схему из программы: «Схема для печати.png».'));
+        // если это была схема — отчёт объяснит, почему её не узнали
+        if (notScheme) { D.fail(notScheme, 'not-scheme', 'файл взят как картинка: сетка или легенда не нашлись'); showDiag(notScheme); }
+        return;
+      }
       $('metaStep').hidden = false;
       render();
       setStatus(T('Готово: проверьте лист справа, впишите артикул и название и сохраните JPEG для типографии.') +
-        (state.photo ? '' : ' ' + T('Без исходной картинки фон и миниатюра собраны из самой схемы — добавьте «Исходное изображение.jpg», будет красивее.')));
+        (state.photo ? '' : ' ' + T('Без исходной картинки фон и миниатюра собраны из самой схемы — добавьте «Исходное изображение.jpg», будет красивее.')) +
+        (skipped.length ? ' ' + T('Пропущены (не PNG и не JPG): ') + skipped.join(', ') + '.' : '') + (photoNote ? ' ' + photoNote : ''), skipped.length || photoNote ? 'warn' : '');
     } catch (e) {
       console.error(e);
+      const code = typeof e.code === 'string' ? e.code : isMemory(e) ? 'memory' : ''; // у ошибок браузера code — число
       const msg = {
         grid: T('Не удалось найти сетку схемы. Нужен файл «Схема для печати.png» из программы.'),
         legend: T('Сетку нашли, а строк легенды ни справа, ни под схемой — нет. Нужен файл «Схема для печати.png» из программы в полном размере, с легендой рядом со схемой или под ней.'),
         big: e.width ? T('Файл слишком большой для браузера: ') + fmt(e.width) + ' × ' + fmt(e.height) + T(' точек, а здесь можно до ') +
           Math.round(MAX_PIXELS / 1e6) + T(' млн точек.') + (PHONE ? T(' Откройте его на компьютере.') : '') : T('Файл слишком большой для браузера.'),
-        broken: T('Файл повреждён или скачан не полностью. Скачайте его заново.')
-      }[e.code] || T('Не удалось прочитать файл.');
+        broken: T('Файл повреждён или скачан не полностью. Скачайте его заново.'),
+        lowres: T('Это уменьшенная копия схемы: ') + fmt(e.width || 0) + ' × ' + fmt(e.height || 0) + T(' точек, клетка всего несколько точек. Для печати нужен исходный файл из программы («Схема для печати.png», 300 dpi) — пришлите его документом, не фото: Telegram уменьшает фото.'),
+        memory: T('Браузеру не хватило памяти, чтобы открыть файл. Закройте другие вкладки и попробуйте ещё раз.') + (PHONE ? T(' Откройте его на компьютере.') : '')
+      }[code] || T('Не удалось прочитать файл.');
       setStatus(msg, 'error');
+      const rep = e.rep || D.create(T('Макет из схемы'), VERSION, scheme || photo || files[0]);
+      D.fail(rep, code || 'error', msg, e);
+      showDiag(rep);
     } finally {
       state.busy = false;
       $('save').disabled = !state.scheme;
@@ -185,12 +228,23 @@
   }
 
   function tooBig(w, h) { return Object.assign(new Error('big'), { code: 'big', width: w, height: h }); }
+  function isMemory(e) { return !!e && (e.name === 'RangeError' || /memory|allocation/i.test(String(e.message))); }
+  const showDiag = D.button(T);
 
   async function openScheme(file) {
+    const rep = D.create(T('Макет из схемы'), VERSION, file);
+    D.busy(T('Макет из схемы'), VERSION, 'открыть схему', file, '');
+    try { await openSchemeTo(file, rep); state.schemeFile = file; }
+    catch (e) { e.rep = e.rep || rep; throw e; }
+    finally { D.idle(); }
+  }
+
+  async function openSchemeTo(file, rep) {
     setStatus(T('Ищу сетку и легенду в схеме…'));
     await wait(30);
     // размер PNG — из заголовка, ещё до того, как браузер развернёт огромную картинку в памяти
     const head = new Uint8Array(await file.slice(0, 64).arrayBuffer());
+    D.note(rep, 'Формат', D.fileKind(new Uint8Array(await file.slice(0, 1 << 18).arrayBuffer())));
     if (P.isPng(head)) {
       const w = ((head[16] << 24) | (head[17] << 16) | (head[18] << 8) | head[19]) >>> 0, h = ((head[20] << 24) | (head[21] << 16) | (head[22] << 8) | head[23]) >>> 0;
       if (w * h > MAX_PIXELS) throw tooBig(w, h);
@@ -199,18 +253,27 @@
     if (state.scheme) { dropScheme(); clearView(); }
     const bmp = await bitmapOf(file);
     try {
+      D.note(rep, 'Размер', bmp.width + ' × ' + bmp.height + ' точек (до ' + Math.round(MAX_PIXELS / 1e6) + ' млн)');
       if (bmp.width * bmp.height > MAX_PIXELS) throw tooBig(bmp.width, bmp.height);
       const dec = await P.fromBitmap(bmp, { onStep: function () { return wait(0); } });
       const f = dec.frame;
       let g = S.grayPlane(dec);
       const grid = S.findGrid(g, f.width, f.height);
-      if (grid.cols < 4 || grid.rows < 4 || !(grid.pitch >= 8)) throw Object.assign(new Error('grid'), { code: 'grid' });
+      D.note(rep, 'Сетка', D.gridNote(grid));
+      // у схемы линии сетки видны почти в каждой клетке (0,8–0,9), у фотографии — нет (0–0,1)
+      if (grid.cols < 4 || grid.rows < 4 || !(grid.pitch >= 8) || grid.lines < 0.25) throw Object.assign(new Error('grid'), { code: 'grid', grid: grid });
       const rows = SI.findLegend(g, f.width, f.height, grid);
-      if (rows.length < 2) throw Object.assign(new Error('legend'), { code: 'legend' });
+      D.note(rep, 'Легенда', 'строк справа ' + SI.tried.right + ', под схемой ' + SI.tried.below);
+      if (rows.length < 2) throw Object.assign(new Error('legend'), { code: 'legend', grid: grid });
+      // уменьшенная копия схемы (скрин, фото из Telegram): квадратики легенды в программе около 40 точек при 300 dpi,
+      // меньше 14 — клетки по 5–8 точек, такое не напечатать и не разобрать
+      const sqSize = rows.map(function (r) { return r.sq.x1 - r.sq.x0 + 1; }).sort(function (a, b) { return a - b; })[rows.length >> 1];
+      D.note(rep, 'Квадратик легенды', sqSize + ' точек');
+      if (sqSize < 14) throw Object.assign(new Error('lowres'), { code: 'lowres', grid: grid, width: f.width, height: f.height });
       // позначки по клеткам — для замены значков (общий разбор с разделом «Готовые макеты»)
       setStatus(T('Раскладываю клетки по значкам…'));
       await wait(20);
-      const legendObj = { box: null, rows: rows.map(function (r) { return { x0: r.sq.x0, y0: r.sq.y0, x1: r.sq.x1, y1: r.sq.y1, rowX1: r.code.x1 }; }) };
+      const legendObj = { box: null, rows: rows.map(function (r) { return { x0: r.sq.x0, y0: r.sq.y0, x1: r.sq.x1, y1: r.sq.y1, rowX1: r.code.x1, touched: !!r.touched }; }) };
       const cl = await S.classify(dec, g, f.width, grid, legendObj, function () { return wait(0); });
       g = null; // оттенки серого больше не нужны
       // dpi файла (по умолчанию 300) — чтобы узнать шаг клетки в миллиметрах
@@ -239,6 +302,7 @@
       });
       // номера и значки текстом — для вкладыша и этикеток (проверяет пользователь)
       scheme.ocr = OCR ? OCR.read(bmp, rows) : rows.map(function () { return { code: '', symbol: '', sure: false, symSure: false }; });
+      rows.forEach(function (r, j) { if (r.touched) scheme.ocr[j].symSure = false; }); // на квадратик залез заголовок легенды
       scheme.rowThumbs = rows.map(function (r) { return legendThumb(bmp, r); });
       scheme.classOf = rows.map(function () { return -1; });
       cl.classes.forEach(function (c, k) { if (c.legend >= 0) scheme.classOf[c.legend] = k; });
@@ -399,18 +463,53 @@
     setStatus(n ? T('Заменено значков: ') + n + T('. Сохраните JPEG для типографии, когда всё готово.') : T('Значки как в программе. Нажмите на значок в списке, чтобы заменить его.'));
   }
 
+  let skipped = [], photoNote = '';
+  /* Похоже на «Вид вышивки» (круглые стразы ровными рядами), а не на исходную картинку? Смотрим, повторяется ли
+   * перепад яркости ровно с шагом клетки схемы — по обеим осям. */
+  async function looksLikeRender(file, cols, rows) {
+    let bmp = null;
+    try {
+      bmp = await createImageBitmap(file);
+      const w = Math.min(bmp.width, cols * 8), h = Math.max(8, Math.round(bmp.height * w / bmp.width));
+      if (w < cols * 3) return false;
+      const cv = A.makeCanvas(w, h), x = cv.getContext('2d', { willReadFrequently: true });
+      x.drawImage(bmp, 0, 0, w, h);
+      const d = x.getImageData(0, 0, w, h).data;
+      release(cv);
+      const colP = new Float64Array(w), rowP = new Float64Array(h);
+      for (let y = 1; y < h; y++) for (let xx = 1; xx < w; xx++) {
+        const i = (y * w + xx) * 4, g = d[i] + d[i + 1] + d[i + 2];
+        colP[xx] += Math.abs(g - (d[i - 4] + d[i - 3] + d[i - 2]));
+        rowP[y] += Math.abs(g - (d[i - w * 4] + d[i - w * 4 + 1] + d[i - w * 4 + 2]));
+      }
+      const power = function (p, n) {
+        let re = 0, im = 0, sum = 0;
+        for (let k = 0; k < p.length; k++) { const a = (2 * Math.PI * n * k) / p.length; re += p[k] * Math.cos(a); im += p[k] * Math.sin(a); sum += p[k]; }
+        return sum ? Math.hypot(re, im) / sum : 0;
+      };
+      // у «Вида вышивки» перепад повторяется с шагом клетки (и вдвое чаще — края страз), у фото таких пиков нет (< 0,02)
+      return Math.max(power(colP, cols), power(colP, 2 * cols)) > 0.08 && Math.max(power(rowP, rows), power(rowP, 2 * rows)) > 0.08;
+    } catch (e) { return false; } finally { if (bmp) bmp.close(); }
+  }
+
   function openPhoto(file) {
+    photoNote = '';
     return new Promise(function (resolve) {
       const url = URL.createObjectURL(file), img = new Image();
       img.onload = function () {
-        if (!img.naturalWidth || img.naturalWidth * img.naturalHeight > MAX_PIXELS) { URL.revokeObjectURL(url); resolve(); return; }
+        if (!img.naturalWidth || img.naturalWidth * img.naturalHeight > MAX_PIXELS) {
+          URL.revokeObjectURL(url);
+          photoNote = T('Картинка ') + file.name + T(' слишком большая для фона — фон собран из схемы.');
+          resolve();
+          return;
+        }
         if (state.photoUrl) URL.revokeObjectURL(state.photoUrl);
         state.photo = img; state.photoUrl = url; state.photoName = file.name;
         $('photoInfo').hidden = false;
         $('photoInfo').textContent = T('Картинка для фона и миниатюры: ') + file.name;
         resolve();
       };
-      img.onerror = function () { URL.revokeObjectURL(url); setStatus(T('Не удалось открыть картинку ') + file.name + '.', 'error'); resolve(); };
+      img.onerror = function () { URL.revokeObjectURL(url); photoNote = T('Картинка ') + file.name + T(' не открылась — фон собран из схемы.'); resolve(); };
       img.src = url;
     });
   }
@@ -715,6 +814,7 @@
     setStatus(T('Собираю лист в печатном качестве…'));
     await wait(40);
     let cv = null;
+    D.busy(T('Макет из схемы'), VERSION, 'сохранить JPEG для типографии', state.schemeFile, state.scheme.cols + ' × ' + state.scheme.rows + ' клеток');
     try {
       // лист сразу в печатном размере: не крупнее 300 dpi и не больше JPEG_MAX_PIXELS точек (иначе огромный холст в памяти)
       const sc = state.scheme, cell = sc.image.width / sc.cols, pxmm = cell / sc.pitchMm, m2 = 2 * Math.round(MARGIN_MM * pxmm);
@@ -731,8 +831,14 @@
       setStatus(T('Сохранено: ') + name + ' · CMYK · ' + out.dpi + ' dpi', 'ok');
     } catch (e) {
       console.error(e);
-      setStatus(T('Не получилось сохранить: браузеру не хватило памяти. Попробуйте на компьютере.'), 'error');
+      const msg = T('Не получилось сохранить: скорее всего, браузеру не хватило памяти. Закройте другие вкладки или сохраните на компьютере.');
+      setStatus(msg, 'error');
+      const rep = D.create(T('Макет из схемы'), VERSION, state.schemeFile);
+      D.note(rep, 'Схема', state.scheme.cols + ' × ' + state.scheme.rows + ' клеток · ' + state.scheme.image.width + ' × ' + state.scheme.image.height + ' точек');
+      D.fail(rep, D.isMemory(e) ? 'memory' : 'export', msg, e);
+      showDiag(rep);
     } finally {
+      D.idle();
       release(cv);
       state.busy = false;
       $('save').disabled = !state.scheme;
@@ -828,7 +934,14 @@
     ['drop', 'emptyPick'].forEach(function (id) { $(id).addEventListener('click', function () { $('file').click(); }); });
     $('file').addEventListener('change', function (e) { loadFiles(e.target.files); e.target.value = ''; });
     document.addEventListener('dragover', function (e) { e.preventDefault(); });
-    document.addEventListener('drop', function (e) { e.preventDefault(); if (e.dataTransfer && e.dataTransfer.files.length) loadFiles(e.dataTransfer.files); });
+    document.addEventListener('drop', function (e) {
+      e.preventDefault();
+      if (e.dataTransfer && e.dataTransfer.files.length) loadFiles(e.dataTransfer.files);
+      else if (e.dataTransfer) setStatus(T('Перетащите сами файлы из папки на компьютере. Файл из мессенджера или другой вкладки сначала сохраните на компьютер.'), 'warn');
+    });
+    D.guard({ section: T('Макет из схемы'), version: VERSION, status: setStatus, show: function (rep) { showDiag(rep); }, T: T });
+    const crash = D.crashed();
+    if (crash) { setStatus(D.crashMessage(crash, T), 'error'); showDiag(crash); }
     ['article', 'title'].forEach(function (id) { $(id).addEventListener('input', schedule); });
     A.symbolPicker.init(function () { return { scan: state.scheme.scan, edits: state.edits, crops: state.crops, size: +$('size').value / 100, used: usedSymbols() }; },
       function (k, sym) {
@@ -891,7 +1004,7 @@
     window.addEventListener('resize', applyZoom);
   }
 
-  A.composeApp = { state: state, loadFiles: loadFiles, save: save, sheet: sheet, fileName: fileName,
+  A.composeApp = { state: state, loadFiles: loadFiles, save: save, sheet: sheet, fileName: fileName, looksLikeRender: looksLikeRender,
     setEdit: function (k, s) { if (s) state.edits.set(k, s); else state.edits.delete(k); afterEdit(); } };
   init();
 })(window.ALMAZ = window.ALMAZ || {});

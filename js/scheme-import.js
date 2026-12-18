@@ -13,6 +13,7 @@
    * где нашлось больше строк. */
   function findLegend(g, W, H, grid) {
     const right = findLegendRight(g, W, H, grid), below = findLegendBelow(g, W, H, grid);
+    A.schemeImport.tried = { right: right.length, below: below.length }; // для отчёта, если не открылось
     return below.length > right.length ? below : right;
   }
 
@@ -62,15 +63,35 @@
       });
     }
     if (found.length < 2) return [];
-    const size = median(found.map(function (q) { return q.x1 - q.x0 + 1; }));
-    const rows = [];
-    found.forEach(function (sq) {
-      if (Math.abs(sq.x1 - sq.x0 + 1 - size) > Math.max(3, size * 0.15)) return;
-      const code = textRight(g, W, sq, size);
-      if (code) rows.push({ sq: sq, code: code });
+    // «Рамки» находятся и в тексте строк («0», «8», «шт», «гр»), и таких бывает больше, чем строк легенды,
+    // но они мельче квадратиков. Поэтому берём не самый частый размер, а самый крупный из повторяющихся:
+    // группы по размеру от крупных к мелким, первая, где строк с номером справа не меньше трети самой людной.
+    const groups = [];
+    found.slice().sort(function (a, b) { return (b.x1 - b.x0) - (a.x1 - a.x0); }).forEach(function (sq) {
+      const w = sq.x1 - sq.x0 + 1, gr = groups.find(function (o) { return Math.abs(o.size - w) <= Math.max(3, o.size * 0.15); });
+      if (gr) gr.list.push(sq); else groups.push({ size: w, list: [sq] });
     });
+    groups.forEach(function (gr) {
+      gr.size = median(gr.list.map(function (q) { return q.x1 - q.x0 + 1; }));
+      gr.rows = [];
+      gr.list.forEach(function (sq) { const code = textRight(g, W, sq, gr.size); if (code) gr.rows.push({ sq: sq, code: code }); });
+    });
+    const most = Math.max.apply(null, groups.map(function (gr) { return gr.rows.length; }));
+    const pick = groups.find(function (gr) { return gr.rows.length >= 2 && gr.rows.length >= most / 3; });
+    if (!pick) return [];
+    const rows = pick.rows, size = pick.size;
+    // заголовок «DMC 447шт (…)» бывает нарисован поверх квадратика соседнего столбца — значок в таком
+    // квадратике читается неверно, его надо проверить глазами
+    rows.forEach(function (r) { r.touched = inkLeft(g, W, r.sq); });
     rows.sort(function (a, b) { return Math.abs(a.sq.x0 - b.sq.x0) > size ? a.sq.x0 - b.sq.x0 : a.sq.y0 - b.sq.y0; });
     return rows;
+  }
+
+  /* Чернила вплотную слева от квадратика (не сама рамка — через точку от неё). */
+  function inkLeft(g, W, sq) {
+    let n = 0;
+    for (let x = Math.max(0, sq.x0 - 4); x <= sq.x0 - 2; x++) for (let y = sq.y0 + 2; y <= sq.y1 - 2; y++) if (g[y * W + x] < INK) n++;
+    return n >= 3;
   }
 
   function darkCol(g, W, x, y0, y1) {

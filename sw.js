@@ -4,13 +4,13 @@
  * При выпуске новой версии меняется VERSION — старое сохранённое удаляется. */
 'use strict';
 
-const VERSION = 40;
+const VERSION = 41;
 const CACHE = 'almaz-' + VERSION;
 const PAGES = ['./', 'index.html', 'canvas.html', 'symbols.html', 'compose.html'];
 const ASSETS = [
   'css/style.css', 'js/i18n.js', 'js/palette-dmc.js', 'js/files.js', 'js/engine.js', 'js/render.js', 'js/app.js',
   'js/canvas-app.js', 'js/canvas-collage.js', 'js/canvas-text.js', 'js/canvas-fx.js', 'js/cmyk-lut.js', 'js/jpeg-edit.js', 'js/png-edit.js', 'js/layout-scan.js', 'js/scheme-import.js',
-  'js/scheme-ocr.js', 'js/symbol-picker.js', 'js/symbols-app.js', 'js/compose-app.js', 'js/pwa.js'
+  'js/scheme-ocr.js', 'js/diag.js', 'js/symbol-picker.js', 'js/symbols-app.js', 'js/compose-app.js', 'js/pwa.js'
 ].map(function (f) { return f + '?v=' + VERSION; });
 const OTHER = ['manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png', 'icons/apple-touch-icon.png'];
 const WAIT_NET = 4000; // медленная сеть: столько ждём страницу, потом открываем сохранённую
@@ -37,7 +37,9 @@ function put(req, res) {
 }
 
 function page(req) {
-  const net = fetch(req).then(function (res) {
+  // мимо HTTP-кэша браузера (сайт отдаёт страницы с кэшем на 10 минут): после выпуска сразу новая версия
+  const net = fetch(new Request(req.url, { cache: 'no-cache', credentials: 'same-origin' })).then(function (res) {
+    if (res.redirected) res = new Response(res.body, { status: res.status, statusText: res.statusText, headers: res.headers });
     // страница с ?r=… и без — одна и та же: храним без хвоста
     const u = new URL(req.url);
     u.search = '';
@@ -72,6 +74,7 @@ function asset(req) {
 
 self.addEventListener('fetch', function (e) {
   const req = e.request;
-  if (req.method !== 'GET' || new URL(req.url).origin !== self.location.origin) return;
+  const u = new URL(req.url);
+  if (req.method !== 'GET' || u.origin !== self.location.origin || /\/sw\.js$/.test(u.pathname)) return; // проверка новой версии — всегда из сети
   e.respondWith(req.mode === 'navigate' ? page(req) : asset(req));
 });

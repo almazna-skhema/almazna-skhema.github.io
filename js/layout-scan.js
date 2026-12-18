@@ -25,8 +25,9 @@
           const v1 = pick[1].c.plane[rows[1] + pick[1].xs[x]], v2 = pick[2].c.plane[rows[2] + pick[2].xs[x]];
           if (cmyk) {
             const k = pick[3].c.plane[rows[3] + pick[3].xs[x]]; // Adobe хранит краски перевёрнутыми: 255 — нет краски
-            // YCCK (Adobe transform 2): первая составляющая уже яркость
-            v = dec.adobe && dec.adobe.transform === 2 ? (v0 * k) / 255 : ((0.299 * v0 + 0.587 * v1 + 0.114 * v2) * k) / 255;
+            // YCCK (Adobe transform 2): первая составляющая — яркость красок CMY (как в libjpeg: C = 255 − R из YCC),
+            // то есть чем больше, тем темнее
+            v = dec.adobe && dec.adobe.transform === 2 ? ((255 - v0) * k) / 255 : ((0.299 * v0 + 0.587 * v1 + 0.114 * v2) * k) / 255;
           } else v = 0.299 * v0 + 0.587 * v1 + 0.114 * v2;
         }
         g[y * W + x] = v;
@@ -39,7 +40,7 @@
   function lumOf(dec, v) {
     const n = v.length, ycc = n === 3 && !(dec.adobe && dec.adobe.transform === 0);
     if (n === 1 || ycc) return v[0];
-    if (n === 4) return dec.adobe && dec.adobe.transform === 2 ? (v[0] * v[3]) / 255 : ((0.299 * v[0] + 0.587 * v[1] + 0.114 * v[2]) * v[3]) / 255;
+    if (n === 4) return dec.adobe && dec.adobe.transform === 2 ? ((255 - v[0]) * v[3]) / 255 : ((0.299 * v[0] + 0.587 * v[1] + 0.114 * v[2]) * v[3]) / 255;
     return 0.299 * v[0] + 0.587 * v[1] + 0.114 * v[2];
   }
 
@@ -80,13 +81,29 @@
     }
     for (let lag = 9; lag < lag0; lag++) if (rs[lag] > 0.75 * r0 && rs[lag] >= rs[lag - 1] && rs[lag] >= rs[lag + 1]) { lag0 = lag; break; } // не кратный шаг
     const at = function (x) { const i = Math.floor(x), t = x - i; return i < 0 || i + 1 >= prof.length ? 0 : prof[i] * (1 - t) + prof[i + 1] * t; };
-    let best = { score: -Infinity };
-    for (let P = lag0 - 1.5; P <= lag0 + 1.5; P += 0.005) {
-      for (let x0 = from; x0 < from + P; x0 += 0.25) {
-        let sum = 0, k = 0;
-        for (let x = x0; x <= to; x += P) { sum += at(x); k++; }
-        if (sum / k > best.score) best = { score: sum / k, P: P, x0: x0 };
-      }
+    const comb = function (P, x0) { let sum = 0, k = 0; for (let x = x0; x <= to; x += P) { sum += at(x); k++; } return k ? sum / k : 0; };
+    const search = function (pa, pb) {
+      let b = { score: -Infinity };
+      for (let P = pa; P <= pb; P += 0.005) for (let x0 = from; x0 < from + P; x0 += 0.25) { const v = comb(P, x0); if (v > b.score) b = { score: v, P: P, x0: x0 }; }
+      return b;
+    };
+    let best = search(lag0 - 1.5, lag0 + 1.5);
+    // Шаг вдвое (втрое) больше настоящего: жирные линии через 10 клеток дают такой «гребёнке» лишний вес,
+    // а целый лаг автокорреляции хуже ложится на дробный шаг (29,53 точки при 300 dpi). Если посередине
+    // между найденными линиями тоже везде линии — настоящий шаг меньше.
+    const bg = Array.from(prof.subarray(from, to + 1)).sort(function (a, b) { return a - b; })[(to - from) >> 1];
+    for (let round = 0; round < 3; round++) {
+      let next = null;
+      [2, 3].forEach(function (m) {
+        const p = best.P / m;
+        if (next || p < 7) return;
+        let low = Infinity;
+        for (let j = 1; j < m; j++) low = Math.min(low, comb(best.P, best.x0 + j * p));
+        if (low - bg > 0.45 * (best.score - bg)) next = search(p - 0.3, p + 0.3);
+      });
+      if (!next) break;
+      best = next;
+      lag0 = Math.round(best.P);
     }
     // края схемы: линии, ближайшие к границам «ряби»
     const kFrom = Math.round((from - best.x0) / best.P), kTo = Math.round((to - best.x0) / best.P);
@@ -164,6 +181,43 @@
       }
     }
     trim(true); trim(false); trim(true);
+    // Легенда вплотную к сетке (под ней или справа) тоже «рябит» и попадает в схему лишними рядами.
+    // В клетках поперёк полосы стоят линии сетки, а легенда — белый фон с текстом без линий:
+    // крайние полосы, где линий вдвое меньше обычного и много белого, отрезаем (тёмное небо без видимых линий
+    // остаётся — оно не белое).
+    function bare(axisX, k) {
+      const a = axisX ? xs : ys, cross = axisX ? ys : xs, P = (fx.P + fy.P) / 2, d = Math.max(3, Math.round(P * 0.3));
+      const a0 = Math.max(0, Math.ceil(a[k] + P * 0.25)), a1 = Math.min((axisX ? W : H) - 1, Math.floor(a[k + 1] - P * 0.25));
+      let hit = 0, white = 0, n = 0;
+      for (let i = 1; i < cross.length - 1; i++) {
+        const c = Math.round(cross[i]);
+        if (c - d < 0 || c + d >= (axisX ? H : W)) continue;
+        for (let t = a0; t <= a1; t += 2) {
+          const px = axisX ? function (o) { return g[(c + o) * W + t]; } : function (o) { return g[t * W + c + o]; };
+          const l = px(-d), r = px(d);
+          let lo = 255, hi = 0;
+          for (let e = -1; e <= 1; e++) { const v = px(e); if (v < lo) lo = v; if (v > hi) hi = v; }
+          n++;
+          if (lo < Math.min(l, r) - 12 || hi > Math.max(l, r) + 12) hit++;
+          if (l > 235 && r > 235) white++;
+        }
+      }
+      return n ? { line: hit / n, white: white / n } : { line: 0, white: 0 };
+    }
+    function trimBare(axisX) {
+      const lines = axisX ? xs : ys, e = [];
+      for (let k = 0; k < lines.length - 1; k++) e.push(bare(axisX, k));
+      const med = e.map(function (o) { return o.line; }).sort(function (a2, b2) { return a2 - b2; })[e.length >> 1];
+      if (med < 0.2) return med;
+      const out = function (o) { return o.line < med * 0.5 && o.white > 0.3; };
+      let a2 = 0, b2 = e.length - 1;
+      while (a2 < b2 && out(e[a2])) a2++;
+      while (b2 > a2 && out(e[b2])) b2--;
+      if (axisX) xs = xs.slice(a2, b2 + 2); else ys = ys.slice(a2, b2 + 2);
+      return med;
+    }
+    // доля клеток с видимыми линиями сетки: у схемы 0,6–0,9, у фотографии — мало (для отчёта и проверки «это схема?»)
+    const lineShare = Math.min(trimBare(false), trimBare(true));
     // толщина линий по профилю яркости поперёк линии
     function width(axisX, lines, every10) {
       const ws = [], a = axisX ? yr : xr;
@@ -184,7 +238,7 @@
       return ws.length ? ws[Math.floor(ws.length / 2)] : 0;
     }
     const thin = Math.max(width(true, xs, false), width(false, ys, false), 1), bold = Math.max(width(true, xs, true), width(false, ys, true), thin);
-    return { xs: xs, ys: ys, cols: xs.length - 1, rows: ys.length - 1, pitch: (fx.P + fy.P) / 2, thin: thin, bold: bold, box: [xr, yr], lag: [fx.lag, fy.lag] };
+    return { xs: xs, ys: ys, cols: xs.length - 1, rows: ys.length - 1, pitch: (fx.P + fy.P) / 2, thin: thin, bold: bold, box: [xr, yr], lag: [fx.lag, fy.lag], lines: lineShare };
   }
 
   /* Внутренность клетки без линий сетки (в точках полного разрешения). */
@@ -222,7 +276,13 @@
     const fall = new Float64Array(W);
     for (let y = by0; y <= by1; y += 2) {
       const r = y * W;
-      for (let x = bx0 + 20; x < W - 1; x++) if (g[r + x] >= 240 && g[r + x + 1] < 215) fall[x]++;
+      for (let x = bx0 + 20; x < W - 1; x++) if (g[r + x] >= 240 && g[r + x + 1] < 215) {
+        // за краем плашки фон тянется дальше; у квадратика легенды и цифр — снова белое
+        const end = Math.min(W - 1, x + 120);
+        let k = x + 4;
+        while (k <= end && g[r + k] < 240) k += 4;
+        if (k > end) fall[x]++;
+      }
     }
     let bx1 = W - 1, mf = 0;
     for (let x = bx0 + 20; x < W - 1; x++) if (fall[x] > mf) { mf = fall[x]; bx1 = x; }
@@ -445,13 +505,6 @@
       tpls.splice(pb, 1);
       tpls[pa] = meanOf(feats, m);
     }
-    // сомнительные клетки: второй образец почти так же близок
-    let doubtful = 0;
-    feats.forEach(function (ft, i) {
-      let b1 = Infinity, b2 = Infinity;
-      tpls.forEach(function (t) { const s2 = score(ft, t); if (s2 < b1) { b2 = b1; b1 = s2; } else if (s2 < b2) b2 = s2; });
-      if (b2 < 6) doubtful++;
-    });
     // 4) сопоставляем с легендой: сначала самые похожие пары
     const legFeats = legend ? legend.rows.map(function (r) {
       const inset = Math.max(2, Math.round((r.x1 - r.x0) * 0.14));
@@ -460,8 +513,41 @@
     const pairs = [];
     tpls.forEach(function (t, k) { legFeats.forEach(function (lf, j) { pairs.push({ k: k, j: j, s: colorDist(t.bg, lf.bg) / 9 + 0.5 * maskDist(t.mask, lf.mask) }); }); });
     pairs.sort(function (a, b) { return a.s - b.s; });
-    const legendOf = new Int32Array(tpls.length).fill(-1), used = new Uint8Array(legFeats.length);
+    let legendOf = new Int32Array(tpls.length).fill(-1);
+    const used = new Uint8Array(legFeats.length);
     pairs.forEach(function (p) { if (p.s < 30 && legendOf[p.k] < 0 && !used[p.j]) { legendOf[p.k] = p.j; used[p.j] = 1; } });
+    // 4а) осколки позначки у жирных линий сетки (или от пересжатия JPEG): тот же цвет, почти та же форма, клеток мало,
+    // своей строки в легенде нет — это та же позначка, а не «позначка без строки в легенде»
+    if (legFeats.length) {
+      const total = feats.length, target = new Int32Array(tpls.length).fill(-1);
+      let any = false;
+      tpls.forEach(function (t, k) {
+        if (legendOf[k] >= 0 || t.n > total * 0.005) return;
+        let best = -1, bs = Infinity;
+        tpls.forEach(function (u, j) {
+          if (legendOf[j] < 0 || u.n < t.n * 3) return;
+          const cdv = colorDist(t.bg, u.bg) / t.bg.length, mdv = maskDist(t.mask, u.mask);
+          if (cdv <= 6 && mdv < 6 && cdv / 9 + mdv < bs) { bs = cdv / 9 + mdv; best = j; }
+        });
+        if (best >= 0) { target[k] = best; any = true; }
+      });
+      if (any) {
+        const keep = [], remap = new Int32Array(tpls.length).fill(-1);
+        tpls.forEach(function (t, k) { if (target[k] < 0) { remap[k] = keep.length; keep.push(k); } });
+        for (let i = 0; i < cells.length; i++) { const k = cells[i]; cells[i] = remap[target[k] >= 0 ? target[k] : k]; }
+        const mem = keep.map(function () { return []; });
+        for (let i = 0; i < cells.length; i++) mem[cells[i]].push(i);
+        tpls = keep.map(function (k, j) { return meanOf(feats, mem[j]); });
+        legendOf = Int32Array.from(keep, function (k) { return legendOf[k]; });
+      }
+    }
+    // сомнительные клетки: второй образец почти так же близок (после слияния осколков — они уже не в счёт)
+    let doubtful = 0;
+    feats.forEach(function (ft, i) {
+      let b1 = Infinity, b2 = Infinity;
+      tpls.forEach(function (t) { const s2 = score(ft, t); if (s2 < b1) { b2 = b1; b1 = s2; } else if (s2 < b2) b2 = s2; });
+      if (b2 < 6) doubtful++;
+    });
     // образец клетки каждой позначки: та, что ближе всех к среднему
     const sample = tpls.map(function () { return -1; }), sampleS = tpls.map(function () { return Infinity; });
     feats.forEach(function (ft, i) { const k = cells[i], s2 = score(ft, tpls[k]); if (s2 < sampleS[k]) { sampleS[k] = s2; sample[k] = i; } });

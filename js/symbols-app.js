@@ -3,8 +3,8 @@
 (function (A) {
   'use strict';
 
-  const T = A.T, J = A.jpegEdit, P = A.pngEdit, S = A.layoutScan, OCR = A.schemeOcr;
-  const VERSION = T('версия') + ' 40 · 16.12.2026';
+  const T = A.T, J = A.jpegEdit, P = A.pngEdit, S = A.layoutScan, OCR = A.schemeOcr, D = A.diag;
+  const VERSION = T('версия') + ' 41 · 18.12.2026';
   const $ = function (id) { return document.getElementById(id); };
   // больше браузер не удержит вместе со всеми расчётами; на телефоне и планшете памяти меньше.
   // JPEG при открытии читается сразу в точки, а при сохранении нужны все коэффициенты — около 2 байт на точку
@@ -34,6 +34,7 @@
     s.textContent = text;
     s.classList.toggle('error', kind === 'error');
     s.classList.toggle('ok', kind === 'ok');
+    s.classList.toggle('warn', kind === 'warn');
   }
 
   // ---------- цвет для экрана ----------
@@ -43,7 +44,7 @@
     if (n === 1) return [v[0], v[0], v[0]];
     if (n === 4) {
       let c = v[0], m = v[1], y = v[2];
-      if (dec.adobe && dec.adobe.transform === 2) { const r = ycc(v[0], v[1], v[2]); c = r[0]; m = r[1]; y = r[2]; }
+      if (dec.adobe && dec.adobe.transform === 2) { const r = ycc(v[0], v[1], v[2]); c = 255 - r[0]; m = 255 - r[1]; y = 255 - r[2]; } // YCCK: как в libjpeg
       const k = v[3];
       return [(c * k) / 255, (m * k) / 255, (y * k) / 255]; // Adobe хранит краски перевёрнутыми
     }
@@ -235,30 +236,59 @@
   // ---------- загрузка ----------
   async function load(file) {
     if (!file) return;
-    if (state.busy) { setStatus(T('Подождите: предыдущий макет ещё обрабатывается.')); return; }
-    if (!/\.(jpe?g|png)$/i.test(file.name) && file.type !== 'image/jpeg' && file.type !== 'image/png') { setStatus(T('Нужен макет в формате JPG или PNG.'), 'error'); return; }
+    if (state.busy) { setStatus(T('Подождите: предыдущий макет ещё обрабатывается.'), 'warn'); return; }
+    // что за файл — по первым байтам: имя и расширение могут быть любыми
+    const info = await D.sniff(file);
+    if (info.kind !== 'png' && info.kind !== 'jpeg') {
+      const msg = (D.kindMessage(info, T) || '') + (info.opens || !D.kindMessage(info, T) ? (info.opens ? ' ' : '') + T('Нужен макет в формате JPG или PNG.') : '');
+      setStatus(msg.trim(), 'error');
+      const r0 = D.create(T('Готовые макеты'), VERSION, file);
+      D.note(r0, 'Формат', D.describe(info));
+      D.fail(r0, 'format', msg.trim());
+      showDiag(r0);
+      return;
+    }
+    const lim = info.kind === 'png' ? MAX_PNG : MAX_JPEG;
+    if (info.w * info.h > lim) { // огромный макет даже не читаем — вкладка могла бы упасть
+      const msg = T('Макет слишком большой для браузера: ') + fmt(info.w) + ' × ' + fmt(info.h) + T(' точек, а здесь можно до ') + Math.round(lim / 1e6) + T(' млн точек.') + (PHONE ? T(' Откройте его на компьютере.') : '');
+      setStatus(msg, 'error');
+      const r0 = D.create(T('Готовые макеты'), VERSION, file);
+      D.note(r0, 'Формат', D.describe(info));
+      D.fail(r0, 'big', msg);
+      showDiag(r0);
+      return;
+    }
     state.busy = true;
     $('save').disabled = true;
+    showDiag(null);
     setStatus(T('Читаю макет…'));
     await wait(30);
     let isPng = false;
+    const rep = D.create(T('Готовые макеты'), VERSION, file);
+    D.busy(T('Готовые макеты'), VERSION, 'открыть макет', file, info.w + ' × ' + info.h);
     try {
       const bytes = new Uint8Array(await file.arrayBuffer()), png = isPng = P.isPng(bytes);
+      D.note(rep, 'Формат', D.fileKind(bytes.subarray(0, 1 << 18)));
       // сразу в точки; коэффициенты JPEG тут не нужны — при сохранении файл читается заново
       const step = function (part) {
         if (part !== undefined) setStatus(T('Читаю макет…') + ' ' + Math.round(part * 100) + ' %');
         return wait(0);
       };
       const dec = png ? await P.decode(bytes, { maxPixels: MAX_PNG, onStep: step }) : await J.decode(bytes, { maxPixels: MAX_JPEG, planes: true, onStep: step }), f = dec.frame;
+      D.note(rep, 'Размер', f.width + ' × ' + f.height + ' точек · составляющих ' + f.comps.length + ' (до ' + Math.round((png ? MAX_PNG : MAX_JPEG) / 1e6) + ' млн)');
       setStatus(T('Ищу сетку и легенду…'));
       await wait(20);
       const g = S.grayPlane(dec), grid = S.findGrid(g, f.width, f.height);
+      D.note(rep, 'Сетка', D.gridNote(grid));
       // клетка меньше 8 точек или сетка не нашлась — это не макет для печати (фото, картинка)
-      if (grid.cols < 4 || grid.rows < 4 || !(grid.pitch >= 8)) throw Object.assign(new Error('grid'), { code: 'grid' });
+      // у схемы линии сетки видны почти в каждой клетке (0,8–0,9), у фотографии — нет (0–0,1)
+      if (grid.cols < 4 || grid.rows < 4 || !(grid.pitch >= 8) || grid.lines < 0.25) throw Object.assign(new Error('grid'), { code: 'grid' });
       let legend = S.findLegend(g, f.width, f.height, grid);
+      D.note(rep, 'Легенда макета', legend ? 'строк ' + legend.rows.length : 'нет');
       if (!legend && A.schemeImport) { // схема прямо из программы: легенда строками справа, без белой плашки
         const rows = A.schemeImport.findLegend(g, f.width, f.height, grid);
-        if (rows.length >= 2) legend = { box: null, rows: rows.map(function (r) { return { x0: r.sq.x0, y0: r.sq.y0, x1: r.sq.x1, y1: r.sq.y1, rowX1: r.code.x1 }; }) };
+        D.note(rep, 'Легенда программы', 'строк справа ' + A.schemeImport.tried.right + ', под схемой ' + A.schemeImport.tried.below);
+        if (rows.length >= 2) legend = { box: null, rows: rows.map(function (r) { return { x0: r.sq.x0, y0: r.sq.y0, x1: r.sq.x1, y1: r.sq.y1, rowX1: r.code.x1, touched: !!r.touched }; }) };
       }
       setStatus(T('Раскладываю клетки по значкам…'));
       await wait(20);
@@ -298,8 +328,10 @@
         missing ? T('Значков без строки в легенде: ') + missing + T('. Они в конце списка — замените их, если нужно.') :
           cl.doubtful ? T('Найдено значков: ') + cl.classes.length + T('. Есть клетки, похожие сразу на два значка: ') + cl.doubtful + T('. Проверьте подсветкой.') :
             T('Найдено значков: ') + cl.classes.length + T('. Выберите, какой заменить.'), legend ? '' : 'error');
+      if (!legend) { D.note(rep, 'Значков', String(cl.classes.length)); D.fail(rep, 'no-legend', 'легенда не найдена, значки меняются только в схеме'); showDiag(rep); }
     } catch (e) {
       console.error(e);
+      const code = typeof e.code === 'string' ? e.code : isMemory(e) ? 'memory' : ''; // у ошибок браузера code — число
       const msg = {
         progressive: T('Этот JPG сохранён как «прогрессивный» — такие пока не поддерживаются. Пересохраните его как обычный JPG.'),
         big: e.width ? T('Макет слишком большой для браузера: ') + fmt(e.width) + ' × ' + fmt(e.height) + T(' точек, а здесь можно до ') +
@@ -309,14 +341,23 @@
         notpng: T('Это не JPG и не PNG.'),
         unsupported: T('Этот вид JPG не поддерживается. Пересохраните макет как обычный JPG.'),
         bits: T('Этот вид JPG не поддерживается. Пересохраните макет как обычный JPG.'),
-        broken: T('Файл повреждён или скачан не полностью. Скачайте макет заново.')
-      }[e.code] || T('Не удалось прочитать макет.');
+        broken: T('Файл повреждён или скачан не полностью. Скачайте макет заново.'),
+        memory: T('Браузеру не хватило памяти, чтобы открыть макет. Закройте другие вкладки и попробуйте ещё раз.') + (PHONE ? T(' Откройте его на компьютере.') : '')
+      }[code] || T('Не удалось прочитать макет.');
       setStatus(msg, 'error');
+      D.fail(rep, code || 'error', msg, e);
+      showDiag(rep);
     }
+    D.idle();
+    if (info.truncated && state.name === file.name) setStatus(T('Внимание: файл скачан не до конца — низ макета может быть испорчен. Скачайте его заново.'), 'warn');
     state.busy = false;
     renderRowsSafe();
   }
   function renderRowsSafe() { if (state.scan) renderRows(); }
+
+  // ---------- отчёт о файле, который не открылся ----------
+  const showDiag = D.button(T);
+  function isMemory(e) { return !!e && (e.name === 'RangeError' || /memory|allocation/i.test(String(e.message))); }
 
   function showLayout() {
     const holder = $('holder'), p = state.preview;
@@ -381,6 +422,7 @@
             code: { x0: r.x1 + 3 - box.x0, y0: Math.max(0, r.y0 - pad - box.y0), x1: r.rowX1 - box.x0, y1: Math.min(H, r.y1 + pad - box.y0) } };
         });
         ocr = OCR.read(src, loc, { symbols: KIT_SYMBOLS, strict: true });
+        rows.forEach(function (r, j) { if (r.touched && ocr[j]) ocr[j].symSure = false; }); // на квадратик залез заголовок легенды
         squares = loc.map(function (l) {
           const r = { x0: Math.max(0, l.sq.x0 - 1), y0: Math.max(0, l.sq.y0 - 1), x1: Math.min(src.width - 1, l.sq.x1 + 1), y1: Math.min(H, l.sq.y1 + 1) };
           const cv = cropCanvas(src, r);
@@ -575,6 +617,7 @@
     $('save').disabled = true;
     setStatus(T('Меняю значки в файле…'));
     await wait(30);
+    D.busy(T('Готовые макеты'), VERSION, 'сохранить макет с новыми значками', { name: state.name, size: state.bytes.length }, '');
     const rev = state.rev; // правки берём сейчас; если поменяют во время сохранения, файл уже не последний
     const edits = [], opt = { size: +$('size').value / 100, legend: $('inLegend').checked };
     state.edits.forEach(function (sym, k) { edits.push({ k: k, symbol: sym }); });
@@ -598,8 +641,14 @@
       setStatus(T('Сохранено: ') + state.name + (contrast ? T('. Сетка перекрашена') + (r.cells ? T(', перерисовано клеток: ') + fmt(r.cells) + '.' : T('; цвета и значки клеток не менялись.')) : T('. Перерисовано клеток: ') + fmt(r.cells) + T(', остальной файл не изменился.')), 'ok');
     } catch (e) {
       console.error(e);
-      setStatus(T('Не получилось сохранить: браузеру не хватило памяти.'), 'error');
+      const msg = D.isMemory(e) ? T('Не получилось сохранить: браузеру не хватило памяти. Закройте другие вкладки и попробуйте ещё раз.') : T('Не получилось сохранить макет: ') + String((e && e.message) || e).slice(0, 120);
+      setStatus(msg, 'error');
+      const rep = D.create(T('Готовые макеты'), VERSION, { name: state.name, size: state.bytes.length });
+      D.note(rep, 'Замен', String(state.edits.size));
+      D.fail(rep, D.isMemory(e) ? 'memory' : 'save', msg, e);
+      showDiag(rep);
     }
+    D.idle();
     state.busy = false;
     renderRows();
   }
@@ -705,7 +754,14 @@
     ['drop', 'emptyPick'].forEach(function (id) { $(id).addEventListener('click', function () { $('file').click(); }); });
     $('file').addEventListener('change', function (e) { load(e.target.files[0]); e.target.value = ''; });
     document.addEventListener('dragover', function (e) { e.preventDefault(); });
-    document.addEventListener('drop', function (e) { e.preventDefault(); if (e.dataTransfer && e.dataTransfer.files.length) load(e.dataTransfer.files[0]); });
+    document.addEventListener('drop', function (e) {
+      e.preventDefault();
+      if (e.dataTransfer && e.dataTransfer.files.length) load(e.dataTransfer.files[0]);
+      else if (e.dataTransfer) setStatus(T('Перетащите сам файл из папки на компьютере. Файл из мессенджера или другой вкладки сначала сохраните на компьютер.'), 'warn');
+    });
+    D.guard({ section: T('Готовые макеты'), version: VERSION, status: setStatus, show: function (rep) { showDiag(rep); }, T: T });
+    const crash = D.crashed();
+    if (crash) { setStatus(D.crashMessage(crash, T), 'error'); showDiag(crash); }
     // ползунок шлёт десятки событий в секунду — перерисовываем не чаще кадра экрана
     let repaintQueued = false;
     function queueRepaint() {

@@ -4,10 +4,10 @@
 (function (A) {
   'use strict';
 
-  const T = A.T, CL = A.collage, TX = A.canvasText;
+  const T = A.T, CL = A.collage, TX = A.canvasText, D = A.diag;
   const FX = function () { return A.canvasFx; }; // модуль эффектов может не загрузиться — тогда без эффектов
-  const ASSET_VERSION = 40; // тот же номер, что в адресах скриптов в canvas.html
-  const VERSION = T('версия') + ' 40 · 16.12.2026';
+  const ASSET_VERSION = 41; // тот же номер, что в адресах скриптов в canvas.html
+  const VERSION = T('версия') + ' 41 · 18.12.2026';
   const $ = function (id) { return document.getElementById(id); };
   // телефоны и планшеты не держат большие холсты в памяти — там пределы скромнее
   const COARSE = !!window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
@@ -16,6 +16,11 @@
   const MAX_OUT = COARSE ? 16e6 : 90e6;         // предел размера файла для печати, точек
   const MAX_SIDE = 16000;
   const MAX_PHOTOS = 20;
+  const MAX_DECODE = COARSE ? 50e6 : 200e6;      // больше этого фото даже не раскодируем — вкладка может упасть
+  const MAX_PROJECT = COARSE ? 100e6 : 400e6;    // файл проекта, байт
+  const SECTION = T('Фото на холсте');
+  const OP_OPEN = 'открыть фото', OP_SAVE = 'сохранить файл для печати', OP_PREVIEW = 'сохранить превью', OP_PROJECT = 'открыть проект', OP_RESTORE = 'восстановить прошлую работу';
+  let showDiag = function () {}, reportError = function () {};
   const SAVED = ['wCm', 'hCm', 'wrap', 'wrapMode', 'wrapColor', 'colorMode', 'gap', 'margin', 'radius', 'bgColor'];
   const ADJUST = ['brightness', 'contrast', 'saturation', 'warmth', 'sharp', 'vignette'];
   const PROJECT_FIELDS = SAVED.concat(ADJUST, ['tone', 'fxSize', 'fxRelief', 'fxAmount', 'order']); // что хранится в файле проекта
@@ -36,8 +41,17 @@
     s.textContent = text;
     s.classList.toggle('error', kind === 'error');
     s.classList.toggle('ok', kind === 'ok');
+    s.classList.toggle('warn', kind === 'warn');
+    if (kind !== 'error') showDiag(null); // отчёт — только к сообщению об ошибке
   }
-  function touch() { state.dirty = true; }
+  function touch() { state.dirty = true; scheduleAutosave(); }
+  function errorReport(file, code, msg, err, notes) {
+    const rep = D.create(SECTION, VERSION, file);
+    (notes || []).forEach(function (n) { D.note(rep, n[0], n[1]); });
+    D.fail(rep, code, msg, err);
+    showDiag(rep);
+    return rep;
+  }
 
   // ---------- настройки ----------
   function params() {
@@ -82,7 +96,7 @@
   }
 
   // ---------- фото ----------
-  function photoBudget(n) { return Math.min(MAX_SOURCE, Math.max(6e6, SOURCE_BUDGET / Math.max(1, n))); }
+  function photoBudget(n) { return Math.min(MAX_SOURCE, Math.max(COARSE ? 2e6 : 6e6, SOURCE_BUDGET / Math.max(1, n))); }
 
   /* Рабочая копия фото с поворотом и отражением + уменьшенная для экрана. */
   function rebuildSource(ph, budget) {
@@ -418,7 +432,7 @@
         showFileInfo(p);
         if (state.step === 5) showTextWarn(lay);
         if (state.step === 6) showChecks(p, lay);
-      });
+      }).catch(function (e) { reportError(e, 'предпросмотр'); });
     });
   }
 
@@ -707,7 +721,11 @@
     const cv = await renderPrint(p, o.dpi / 2.54, function (f) { setStatus(T('Готовлю файл в печатном качестве: ') + Math.round(f * 100) + '%'); });
     try {
       if (p.colorMode === 'cmyk') {
-        const lut = await loadCmykLut(), x = cv.getContext('2d', { willReadFrequently: true });
+        let lut;
+        try { lut = await loadCmykLut(); } catch (e) {
+          throw Object.assign(new Error('cmyk'), { msg: T('Не загрузился модуль цветов CMYK (нужен интернет). Обновите страницу и сохраните ещё раз — или выберите на этом шаге RGB.') });
+        }
+        const x = cv.getContext('2d', { willReadFrequently: true });
         const enc = A.jpegCmyk(cv.width, cv.height, lut, 86, o.dpi);
         for (let y = 0, n = 0; y < cv.height; y += 8, n++) {
           const rows = Math.min(8, cv.height - y);
@@ -744,14 +762,19 @@
     setBusy(true);
     setStatus(T('Готовлю файл в печатном качестве, это займёт несколько секунд…'));
     await wait(40);
+    const p0 = params();
+    D.busy(SECTION, VERSION, OP_SAVE, null, p0.w + ' × ' + p0.h + ' см, фото ' + state.photos.length + ', эффект ' + p0.effect);
     try {
       const f = await buildFile();
       download(f.parts, f.name, 'image/jpeg');
       setStatus(f.dpi < 300 ? T('Сохранено с разрешением ') + f.dpi + T(' dpi: для такого большого холста браузер не держит 300.') : T('Сохранено в папку загрузок'), 'ok');
     } catch (e) {
       console.error(e);
-      setStatus(T('Не получилось сохранить: браузеру не хватило памяти. Попробуйте размер меньше или другой компьютер.'), 'error');
+      const msg = e && e.msg ? e.msg : T('Не получилось сохранить: скорее всего, браузеру не хватило памяти. Попробуйте размер меньше, эффект попроще или другой компьютер.');
+      setStatus(msg, 'error');
+      errorReport(null, e && e.msg ? 'cmyk' : D.isMemory(e) ? 'memory' : 'export', msg, e, [['Холст', p0.w + ' × ' + p0.h + ' см · фото ' + state.photos.length + ' · эффект ' + p0.effect + ' · ' + p0.colorMode]]);
     }
+    D.idle();
     setBusy(false);
   }
 
@@ -761,6 +784,7 @@
     setBusy(true);
     setStatus(T('Готовлю превью…'));
     await wait(30);
+    D.busy(SECTION, VERSION, OP_PREVIEW, null, '');
     try {
       const p = params(), lay = layoutOf(p);
       // лицо — с более высоким разрешением, чем на экране: эффект считаем заново
@@ -777,8 +801,11 @@
       setStatus(T('Превью сохранено — его можно отправить заказчику.'), 'ok');
     } catch (e) {
       console.error(e);
-      setStatus(T('Не получилось сохранить превью.'), 'error');
+      const msg = T('Не получилось сохранить превью') + (D.isMemory(e) ? T(': браузеру не хватило памяти.') : '.');
+      setStatus(msg, 'error');
+      errorReport(null, D.isMemory(e) ? 'memory' : 'preview', msg, e);
     }
+    D.idle();
     setBusy(false);
   }
 
@@ -848,43 +875,80 @@
     return out;
   }
 
+  /* Настройки работы из проекта или автосохранения: только известные поля нужных типов. */
+  function applyWork(o) {
+    const f = o.fields && typeof o.fields === 'object' ? o.fields : {};
+    PROJECT_FIELDS.forEach(function (id) { if (typeof f[id] === 'string' && f[id].length <= 200) $(id).value = f[id]; });
+    $('autoLevel').checked = f.autoLevel === true;
+    state.effect = typeof o.effect === 'string' && FX() && FX().EFFECTS.some(function (e) { return e.id === o.effect; }) ? o.effect : 'none';
+    state.tpl = typeof o.tpl === 'string' ? o.tpl.slice(0, 40) : '';
+    state.texts = (Array.isArray(o.texts) ? o.texts.slice(0, 50) : []).map(cleanLayer).filter(Boolean);
+    state.tsel = state.texts.length ? 0 : -1;
+    state.sel = 0;
+  }
+  function photoFrom(it, img, blob) {
+    return { id: state.nextId++, uid: newUid(), blob: blob || null, raw: img, url: '', name: String(it.name || '').slice(0, 120),
+      rot: [0, 90, 180, 270].indexOf(it.rot) >= 0 ? it.rot : 0, flipX: !!it.flipX, flipY: !!it.flipY,
+      fx: clamp(+it.fx || 0.5, 0, 1), fy: clamp(+it.fy || 0.5, 0, 1), zoom: clamp(+it.zoom || 1, 1, 4) };
+  }
+  /* data:…;base64 → Blob (fetch для data: запрещён политикой страницы) */
+  function dataUrlBlob(url) {
+    const i = url.indexOf(','), bin = atob(url.slice(i + 1)), out = new Uint8Array(bin.length);
+    for (let k = 0; k < bin.length; k++) out[k] = bin.charCodeAt(k);
+    return new Blob([out], { type: url.slice(5, url.indexOf(';')) });
+  }
+  function newUid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 8); }
+
   async function openProject(file) {
-    if (!file || state.busy) return;
-    if (file.size > 400e6) { setStatus(T('Файл проекта слишком большой.'), 'error'); return; }
+    if (!file) return;
+    if (state.busy || state.loading) { setStatus(T('Подождите, пока закончится прошлое действие.'), 'warn'); return; }
+    if (file.size > MAX_PROJECT) {
+      setStatus(T('Файл проекта слишком большой') + ' (' + Math.round(file.size / 1048576) + T(' МБ).') + (COARSE ? T(' Откройте его на компьютере.') : ''), 'error');
+      return;
+    }
     setStatus(T('Открываю проект…'));
+    state.loading = true;
+    D.busy(SECTION, VERSION, OP_PROJECT, file, '');
     try {
-      const o = JSON.parse(await file.text());
+      let o;
+      try { o = JSON.parse(await file.text()); } catch (e) { throw new Error('не проект'); }
+      if (o && o.app === 'almaz-schema') throw Object.assign(new Error('чужой'), { msg: T('Это проект раздела «Алмазная схема» — откройте его там (вкладка вверху страницы).') });
       if (!o || o.app !== 'almaz-canvas' || !Array.isArray(o.photos) || !o.photos.length) throw new Error('не проект');
       for (const f of (Array.isArray(o.fonts) ? o.fonts.slice(0, 20) : [])) {
         if (f && typeof f.family === 'string' && typeof f.data === 'string' && f.family.length <= 60 && f.data.length <= 21e6 && /^[A-Za-z0-9+/=]*$/.test(f.data)) {
           try { await TX.addFontData(f.family, f.data); } catch (e) { /* шрифт не загрузился — будет запасной */ }
         }
       }
+      // сначала все фото, и только потом трогаем открытую работу: сбой не оставит её наполовину заменённой
+      const photos = [];
+      let bad = 0;
+      for (const it of o.photos.slice(0, MAX_PHOTOS)) {
+        if (!it || typeof it.data !== 'string' || !/^data:image\/(jpeg|png|webp);base64,/.test(it.data)) { bad++; continue; }
+        try {
+          const img = await imageFrom(it.data);
+          photos.push(photoFrom(it, img, dataUrlBlob(it.data)));
+        } catch (e) { bad++; }
+      }
+      if (!photos.length) throw Object.assign(new Error('нет фото'), { msg: T('Фото в проекте не открылись: файл повреждён или браузеру не хватило памяти.') });
       TX.resetCache();
       clearPhotos();
-      for (const it of o.photos.slice(0, MAX_PHOTOS)) {
-        if (!it || typeof it.data !== 'string' || !/^data:image\/(jpeg|png|webp);base64,/.test(it.data)) continue;
-        const img = await imageFrom(it.data);
-        state.photos.push({ id: state.nextId++, raw: img, url: '', name: String(it.name || '').slice(0, 120), rot: [0, 90, 180, 270].indexOf(it.rot) >= 0 ? it.rot : 0, flipX: !!it.flipX, flipY: !!it.flipY, fx: clamp(+it.fx || 0.5, 0, 1), fy: clamp(+it.fy || 0.5, 0, 1), zoom: clamp(+it.zoom || 1, 1, 4) });
-      }
-      if (!state.photos.length) throw new Error('нет фото');
+      state.photos = photos;
       state.photos.forEach(function (ph) { rebuildSource(ph); ph.budget = photoBudget(state.photos.length); });
-      // из файла берём только известные поля и только строки — чужой файл не может трогать остальную страницу
-      const f = o.fields && typeof o.fields === 'object' ? o.fields : {};
-      PROJECT_FIELDS.forEach(function (id) { if (typeof f[id] === 'string' && f[id].length <= 200) $(id).value = f[id]; });
-      $('autoLevel').checked = f.autoLevel === true;
-      state.effect = typeof o.effect === 'string' && FX() && FX().EFFECTS.some(function (e) { return e.id === o.effect; }) ? o.effect : 'none';
-      state.tpl = typeof o.tpl === 'string' ? o.tpl.slice(0, 40) : '';
-      state.texts = (Array.isArray(o.texts) ? o.texts.slice(0, 50) : []).map(cleanLayer).filter(Boolean);
-      state.tsel = state.texts.length ? 0 : -1;
-      state.sel = 0;
+      applyWork(o);
       afterPhotos();
       state.dirty = false;
-      setStatus(T('Проект открыт.'), 'ok');
+      scheduleAutosave();
+      setStatus(bad ? T('Проект открыт, но не все фото: не открылось ') + bad + '.' : T('Проект открыт.'), bad ? 'warn' : 'ok');
     } catch (e) {
       console.error(e);
-      setStatus(T('Не удалось открыть проект: файл повреждён или это не проект раздела «Фото на холсте».'), 'error');
+      const msg = e && e.msg ? e.msg : D.isMemory(e) ? T('Браузеру не хватило памяти, чтобы открыть проект. Закройте другие вкладки и попробуйте ещё раз.')
+        : T('Не удалось открыть проект: файл повреждён или это не проект раздела «Фото на холсте».');
+      setStatus(msg, 'error');
+      errorReport(file, 'project', msg, e);
+      if (!state.photos.length || state.photos.some(function (ph) { return !ph.src; })) { state.photos = state.photos.filter(function (ph) { return ph.src; }); afterPhotos(); }
     }
+    D.idle();
+    state.loading = false;
   }
 
   // ---------- загрузка фото ----------
@@ -903,37 +967,71 @@
     dropCache();
   }
 
-  /* Добавить фото (или заменить фото номер replace). */
+  const IMAGE_NAME = /\.(jpe?g|jpe|jfif|png|webp|gif|bmp|avif|hei[cf]|tiff?)$/i;
+
+  /* Добавить фото (или заменить фото номер replace). Что за файл — по первым байтам, а не по имени. */
   async function addFiles(files, replace) {
-    files = Array.prototype.filter.call(files || [], function (f) { return /^image\//.test(f.type) || /\.(jpe?g|png|webp|gif|bmp|avif)$/i.test(f.name); });
-    if (!files.length) { setStatus(T('Это не картинка. Подойдут JPG, PNG, WebP.'), 'error'); return; }
-    if (state.busy) return;
+    files = Array.prototype.slice.call(files || []);
+    if (!files.length) return;
+    if (state.busy || state.loading) { setStatus(T('Подождите, пока закончится прошлое действие.'), 'warn'); return; }
+    const projects = files.filter(function (f) { return /\.(almaz|json)$/i.test(f.name); });
+    if (projects.length === files.length) { openProject(projects[0]); return; }
     const room = replace >= 0 ? 1 : MAX_PHOTOS - state.photos.length;
     if (room <= 0) { setStatus(T('В коллаже уже 20 фото — больше не поместится.'), 'error'); return; }
     const first = !state.photos.length;
+    state.loading = true;
+    showDiag(null);
     setStatus(T('Открываю картинку…'));
-    let added = 0, failed = 0;
+    let added = 0;
+    const failed = [], added0 = [];
+    const skipped = Math.max(0, files.length - room);
     for (const file of files.slice(0, room)) {
+      const info = await D.sniff(file);
+      const msg = D.kindMessage(info, T);
+      if (msg && info.kind !== 'heic' && !(info.kind === 'unknown' && (/^image\//.test(file.type) || IMAGE_NAME.test(file.name)))) { failed.push([file, info, msg]); continue; }
+      if (info.kind === 'svg') { failed.push([file, info, T('Это векторный файл SVG. Сохраните его как PNG или JPG.')]); continue; }
+      if (info.w * info.h > MAX_DECODE) {
+        failed.push([file, info, T('Фото слишком большое: ') + fmt(info.w) + ' × ' + fmt(info.h) + T(' точек. Уменьшите его') + (COARSE ? T(' или откройте на компьютере.') : '.')]);
+        continue;
+      }
       const url = URL.createObjectURL(file);
+      D.busy(SECTION, VERSION, OP_OPEN, file, info.w ? info.w + ' × ' + info.h : '');
       try {
+        setStatus(T('Открываю картинку…') + (files.length > 1 ? ' ' + (added + failed.length + 1) + T(' из ') + Math.min(files.length, room) : ''));
         const img = await imageFrom(url);
-        const ph = { id: state.nextId++, raw: img, url: url, name: String(file.name || '').slice(0, 120), rot: 0, flipX: false, flipY: false, fx: 0.5, fy: 0.5, zoom: 1 };
+        const ph = { id: state.nextId++, uid: newUid(), blob: file, raw: img, url: url, name: String(file.name || '').slice(0, 120), rot: 0, flipX: false, flipY: false, fx: 0.5, fy: 0.5, zoom: 1, truncated: info.truncated };
         if (replace >= 0 && state.photos[replace]) {
           const old = state.photos[replace];
           release(old.src); release(old.small); if (old.url) URL.revokeObjectURL(old.url);
           state.photos[replace] = ph;
         } else state.photos.push(ph);
+        added0.push(ph);
         added++;
-      } catch (e) { URL.revokeObjectURL(url); failed++; }
+      } catch (e) { URL.revokeObjectURL(url); failed.push([file, info, D.decodeMessage(info, T)]); }
+      D.idle();
     }
-    if (!added) { setStatus(T('Не удалось открыть файл. Подойдут JPG, PNG, WebP. Фото с iPhone в формате HEIC сначала сохраните как JPG.'), 'error'); return; }
-    try {
-      // при каждом изменении числа фото пересчитываем рабочие копии: на все фото один бюджет памяти
-      const budget = photoBudget(state.photos.length);
-      state.photos.forEach(function (ph) { if (!ph.src || !ph.budget || budget < ph.budget * 0.8) { rebuildSource(ph, budget); ph.budget = budget; } });
-    } catch (e) {
-      console.error(e);
-      setStatus(T('Не удалось прочитать эту картинку. Сохраните её как JPG или PNG и загрузите снова.'), 'error');
+    let memFail = false;
+    if (added) {
+      try {
+        // при каждом изменении числа фото пересчитываем рабочие копии: на все фото один бюджет памяти
+        const budget = photoBudget(state.photos.length);
+        state.photos.forEach(function (ph) { if (!ph.src || !ph.budget || budget < ph.budget * 0.8) { rebuildSource(ph, budget); ph.budget = budget; } });
+      } catch (e) {
+        console.error(e);
+        memFail = true;
+        // фото без рабочей копии убираем — иначе страница сломается на первом же показе
+        state.photos = state.photos.filter(function (ph) { if (ph.src) return true; release(ph.small); if (ph.url) URL.revokeObjectURL(ph.url); return false; });
+        added = added0.filter(function (ph) { return state.photos.indexOf(ph) >= 0; }).length;
+      }
+    }
+    state.loading = false;
+    if (!added) {
+      const one = failed.length === 1 ? failed[0][2] : memFail ? T('Браузеру не хватило памяти, чтобы открыть фото. Закройте другие вкладки или возьмите фото поменьше.')
+        : T('Не открылось ни одно фото: ') + failed.map(function (f) { return f[0].name + ' (' + (f[1].name || T('не картинка')) + ')'; }).join(', ') + '.';
+      setStatus(one, 'error');
+      errorReport(failed.length ? failed[0][0] : null, memFail ? 'memory' : 'format', one, null, failed.map(function (f) { return ['Файл ' + f[0].name, D.describe(f[1])]; }));
+      if (state.photos.length) afterPhotos();
+      return;
     }
     if (first) {
       $('order').value = ''; // номер относится к прошлому заказу
@@ -948,7 +1046,126 @@
     touch();
     afterPhotos();
     if (first) setStep(state.photos.length > 1 ? 3 : 2);
-    setStatus(failed ? T('Часть файлов не открылась: ') + failed + '.' : state.photos.length > 1 ? T('Фото в коллаже: ') + state.photos.length + T('. Выберите раскладку.') : T('Фото загружено. Выберите размер и кадр.'), failed ? 'error' : '');
+    const notes = [];
+    if (failed.length) notes.push(T('Не открылись: ') + failed.map(function (f) { return f[0].name + ' — ' + (f[1].name || T('не картинка')); }).join('; ') + '.');
+    if (memFail) notes.push(T('Часть фото не поместилась в память браузера.'));
+    if (skipped) notes.push(T('В коллаж помещается до 20 фото — лишние не добавлены.'));
+    const cut = added0.filter(function (ph) { return ph.truncated && state.photos.indexOf(ph) >= 0; });
+    if (cut.length) notes.push(T('Скачаны не до конца (внизу может быть серая полоса): ') + cut.map(function (ph) { return ph.name; }).join(', ') + '.');
+    const small = added0.filter(function (ph) { return state.photos.indexOf(ph) >= 0 && Math.max(ph.raw.naturalWidth, ph.raw.naturalHeight) < 1200; });
+    if (small.length) notes.push(T('Маленькие фото (для печати будут мягкими): ') + small.map(function (ph) { return ph.name + ' ' + ph.raw.naturalWidth + '×' + ph.raw.naturalHeight; }).join(', ') + '.');
+    if (notes.length) {
+      setStatus(notes.join(' '), failed.length || memFail ? 'error' : 'warn');
+      if (failed.length || memFail) errorReport(failed.length ? failed[0][0] : null, memFail ? 'memory' : 'format', notes.join(' '), null, failed.map(function (f) { return ['Файл ' + f[0].name, D.describe(f[1])]; }));
+    } else setStatus(state.photos.length > 1 ? T('Фото в коллаже: ') + state.photos.length + T('. Выберите раскладку.') : T('Фото загружено. Выберите размер и кадр.'));
+  }
+
+  // ---------- автосохранение ----------
+  /* Работа (фото, кадр, коллаж, эффекты, надписи) сама сохраняется в этом браузере. Если вкладка упадёт
+   * или её закроют, при следующем открытии раздела можно нажать «Восстановить». Одна работа — последняя. */
+  let autoTimer = 0, autoDb = null, autoWarned = false;
+  function workDb() {
+    if (!autoDb) autoDb = new Promise(function (resolve, reject) {
+      try {
+        const rq = indexedDB.open('almaz-canvas-work', 1);
+        rq.onupgradeneeded = function () { rq.result.createObjectStore('kv'); };
+        rq.onsuccess = function () { resolve(rq.result); };
+        rq.onerror = function () { reject(rq.error); };
+      } catch (e) { reject(e); }
+    });
+    return autoDb;
+  }
+  function kv(mode, fn) {
+    return workDb().then(function (d) {
+      return new Promise(function (resolve, reject) {
+        const tx = d.transaction('kv', mode), st = tx.objectStore('kv');
+        let out;
+        Promise.resolve(fn(st)).then(function (v) { out = v; });
+        tx.oncomplete = function () { resolve(out); };
+        tx.onerror = tx.onabort = function () { reject(tx.error); };
+      });
+    });
+  }
+  function req(r) { return new Promise(function (resolve, reject) { r.onsuccess = function () { resolve(r.result); }; r.onerror = function () { reject(r.error); }; }); }
+  function scheduleAutosave() {
+    clearTimeout(autoTimer);
+    autoTimer = setTimeout(autosave, 2000);
+  }
+  function autosave() {
+    clearTimeout(autoTimer);
+    if (state.busy || state.loading) { scheduleAutosave(); return Promise.resolve(); }
+    if (!state.photos.length) return Promise.resolve();
+    const fields = {};
+    PROJECT_FIELDS.forEach(function (id) { fields[id] = $(id).value; });
+    fields.autoLevel = $('autoLevel').checked;
+    const meta = { app: 'almaz-canvas', v: 1, time: Date.now(), fields: fields, effect: state.effect, tpl: state.tpl, texts: state.texts,
+      photos: state.photos.filter(function (ph) { return ph.blob; }).map(function (ph) { return { uid: ph.uid, name: ph.name, rot: ph.rot, flipX: ph.flipX, flipY: ph.flipY, fx: ph.fx, fy: ph.fy, zoom: ph.zoom }; }) };
+    const fresh = state.photos.filter(function (ph) { return ph.blob && !ph.stored; });
+    return kv('readwrite', function (st) {
+      fresh.forEach(function (ph) { st.put(ph.blob, 'photo:' + ph.uid); });
+      st.put(meta, 'meta');
+      return req(st.getAllKeys()).then(function (keys) {
+        const live = new Set(meta.photos.map(function (m) { return 'photo:' + m.uid; }));
+        keys.forEach(function (k) { if (/^photo:/.test(k) && !live.has(k)) st.delete(k); }); // убранные фото больше не храним
+      });
+    }).then(function () { fresh.forEach(function (ph) { ph.stored = true; }); $('restoreBox').hidden = true; }).catch(function (e) {
+      console.error(e);
+      if (autoWarned) return;
+      autoWarned = true;
+      setStatus(T('Браузер не даёт сохранить работу (мало места на диске) — не забудьте сохранить проект файлом на шаге «Файл».'), 'warn');
+    });
+  }
+  /* Есть сохранённая работа? Показываем кнопку «Восстановить». Сами не открываем — вдруг вкладка упала как раз на ней. */
+  function offerRestore() {
+    kv('readonly', function (st) { return req(st.get('meta')); }).then(function (meta) {
+      if (!meta || !Array.isArray(meta.photos) || !meta.photos.length || state.photos.length) return;
+      const d = new Date(meta.time), two = function (v) { return (v < 10 ? '0' : '') + v; };
+      $('restoreBtn').textContent = T('Восстановить прошлую работу') + ' (' + T('фото') + ': ' + meta.photos.length + ', ' + two(d.getDate()) + '.' + two(d.getMonth() + 1) + ' ' + two(d.getHours()) + ':' + two(d.getMinutes()) + ')';
+      $('restoreBox').hidden = false;
+    }).catch(function () { /* хранилище недоступно */ });
+  }
+  async function restoreWork() {
+    if (state.busy || state.loading) return;
+    state.loading = true;
+    setStatus(T('Открываю прошлую работу…'));
+    D.busy(SECTION, VERSION, OP_RESTORE, null, '');
+    try {
+      const got = await kv('readonly', function (st) {
+        return req(st.get('meta')).then(function (meta) {
+          if (!meta || !Array.isArray(meta.photos)) return null;
+          return Promise.all(meta.photos.map(function (m) { return req(st.get('photo:' + m.uid)); })).then(function (blobs) { return { meta: meta, blobs: blobs }; });
+        });
+      });
+      if (!got) throw new Error('нет работы');
+      const photos = [];
+      for (let i = 0; i < got.meta.photos.length; i++) {
+        const blob = got.blobs[i];
+        if (!(blob instanceof Blob)) continue;
+        const url = URL.createObjectURL(blob);
+        try {
+          const ph = photoFrom(got.meta.photos[i], await imageFrom(url), blob);
+          ph.url = url; ph.uid = got.meta.photos[i].uid; ph.stored = true;
+          photos.push(ph);
+        } catch (e) { URL.revokeObjectURL(url); }
+      }
+      if (!photos.length) throw new Error('фото не открылись');
+      clearPhotos();
+      state.photos = photos;
+      state.photos.forEach(function (ph) { rebuildSource(ph); ph.budget = photoBudget(state.photos.length); });
+      applyWork(got.meta);
+      afterPhotos();
+      setStep(2);
+      state.dirty = true;
+      $('restoreBox').hidden = true;
+      setStatus(T('Прошлая работа восстановлена.'), 'ok');
+    } catch (e) {
+      console.error(e);
+      const msg = D.isMemory(e) ? T('Браузеру не хватило памяти, чтобы открыть прошлую работу.') : T('Прошлую работу не удалось открыть.');
+      setStatus(msg, 'error');
+      errorReport(null, 'restore', msg, e);
+    }
+    D.idle();
+    state.loading = false;
   }
 
   function removePhoto(i) {
@@ -1471,6 +1688,13 @@
     A.translateDom(document.body);
     setupHints();
     $('version').textContent = VERSION;
+    showDiag = D.button(T);
+    reportError = D.guard({ section: SECTION, version: VERSION, status: setStatus, show: function (rep) { showDiag(rep); }, T: T });
+    A.beforeUpdate = function () { return autosave(); }; // перед обновлением на новую версию работа сохраняется
+    const crash = D.crashed();
+    if (crash) { setStatus(D.crashMessage(crash, T), 'error'); showDiag(crash); }
+    offerRestore();
+    $('restoreBtn').addEventListener('click', restoreWork);
     document.querySelectorAll('[data-lang]').forEach(function (b) {
       b.setAttribute('aria-pressed', b.dataset.lang === A.lang ? 'true' : 'false');
       b.addEventListener('click', function () { if (b.dataset.lang !== A.lang) { A.setLang(b.dataset.lang); location.reload(); } });
@@ -1490,13 +1714,16 @@
     document.addEventListener('drop', function (e) {
       e.preventDefault();
       const fs = e.dataTransfer && e.dataTransfer.files;
-      if (!fs || !fs.length) return;
+      if (!fs || !fs.length) {
+        if (e.dataTransfer) setStatus(T('Перетащите сам файл из папки на компьютере. Картинку из другой вкладки или мессенджера сначала сохраните на компьютер.'), 'warn');
+        return;
+      }
       if (fs.length === 1 && /\.almaz$|\.json$/i.test(fs[0].name)) openProject(fs[0]); else addFiles(fs);
     });
     document.addEventListener('paste', function (e) {
       const t = e.target, cd = e.clipboardData;
       if (!cd || (t && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
-      const f = Array.prototype.filter.call(cd.files, function (x) { return /^image\//.test(x.type); });
+      const f = Array.prototype.slice.call(cd.files);
       if (f.length) { e.preventDefault(); addFiles(f); }
     });
     $('projOpen').addEventListener('click', function () { $('projFile').click(); });
@@ -1603,7 +1830,9 @@
         setStatus(T('Шрифт добавлен: ') + family + T('. Он сохранится в этом браузере.'), 'ok');
       } catch (err) {
         console.error(err);
-        setStatus(err && err.code === 'type' ? T('Нужен файл шрифта TTF, OTF или WOFF.') : T('Не удалось прочитать шрифт.'), 'error');
+        setStatus(err && err.code === 'type' ? (/\.ttc$/i.test(f.name) ? T('Это набор шрифтов (TTC) — браузер берёт только отдельные файлы TTF, OTF или WOFF.') : T('Нужен файл шрифта TTF, OTF или WOFF.'))
+          : err && err.code === 'big' ? T('Файл шрифта слишком большой') + ' (' + Math.round(f.size / 1e6) + T(' МБ, можно до 15).')
+            : T('Не удалось прочитать шрифт: файл повреждён или это не шрифт.'), 'error');
       }
     });
 
